@@ -1,0 +1,8 @@
+.DS_Store
+
+# Datasets and generated tables (Component X + APS) - keep local, never commit
+data/
+
+# Python / Jupyter
+__pycache__/
+.ipynb_checkpoints/
