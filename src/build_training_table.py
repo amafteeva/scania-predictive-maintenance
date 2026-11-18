@@ -12,6 +12,12 @@ vehicle's last MAX_DROPPED + 1 readouts. Those cut-offs mostly fall inside the f
 48 time units of unrepaired trucks, which the organisers label class 0 (validation is
 97% class 0), so censored readouts are labelled 0 as well and flagged in `censored`.
 
+Sensor scales differ between splits (also checked against the data): in validation and
+test almost every sensor group is the train value times a constant (e.g. group 272 x0.15 in
+validation, x0.85 in test), flat across quantiles, so it is a rescaling, not different trucks.
+`harmonise_scales` estimates each group's factor per split and divides it out of the raw
+readouts before the features are built; the factors are saved to scale_factors.json.
+
 Run from the project root:  python3 src/build_training_table.py
 Outputs (git-ignored):       data/processed/{train,validation,test}_table.parquet
 """
@@ -35,6 +41,7 @@ NON_FEATURE_COLS = [ID_COL, "class_label", "fold", "censored", "sample_weight",
 CLASS_WINDOWS = {4: (0, 6), 3: (6, 12), 2: (12, 24), 1: (24, 48)}
 HORIZON = 48                  # a readout is class 0 only if no failure within this many time units
 RECENT_WINDOW = 24            # look-back for "change" and "recent rate" features
+TREND_WINDOWS = (12, 24, 48)  # look-backs for scale-free trend ratios (recent rate / lifetime rate)
 MAX_DROPPED = 12              # validation/test keep the history up to the last 0..MAX_DROPPED readouts
 N_CUTOFFS = 3                 # cut-offs per vehicle, drawn without replacement from that tail
 N_FOLDS = 5
@@ -54,6 +61,14 @@ def load_readouts(split):
 
 def sensor_columns(readouts):
     return [c for c in readouts.columns if re.fullmatch(r"\d+_\d+", c)]
+
+
+def sensor_groups(sensors):
+    """All sensor groups (single counters and histograms): prefix -> columns."""
+    groups = {}
+    for c in sensors:
+        groups.setdefault(c.split("_")[0], []).append(c)
+    return groups
 
 
 def histogram_groups(sensors):
@@ -107,6 +122,22 @@ def choose_train_cutoffs(readouts, rng):
 
 
 # --------------------------------------------------------------------------- features
+def _value_before(filled, cut, sensors, window):
+    """Sensor values at each cut-off vehicle's latest readout at or before (cut-off - window),
+    and the time elapsed since it (NaN if there is none)."""
+    t = cut["time_step"].to_numpy()
+    left = cut[[ID_COL, "time_step"]].assign(lookup=t - window, _i=np.arange(len(cut)))
+    right = filled[[ID_COL, "time_step"] + sensors].rename(
+        columns={"time_step": "lookup", **{c: f"prev__{c}" for c in sensors}})
+    right = right.assign(prev_time=right["lookup"])
+    prev = pd.merge_asof(left.sort_values("lookup"), right.sort_values("lookup"),
+                         on="lookup", by=ID_COL, direction="backward", allow_exact_matches=True)
+    prev = prev.sort_values("_i").reset_index(drop=True)
+    dt = (t - prev["prev_time"].to_numpy()).astype(np.float32)
+    dt[dt <= 0] = np.nan
+    return prev[[f"prev__{c}" for c in sensors]].to_numpy(np.float32), dt
+
+
 def build_features(readouts, cutoff_rows, specs, spec_categories):
     """Features for the given cut-off rows, using only readouts at or before each cut-off."""
     sensors = sensor_columns(readouts)
@@ -120,22 +151,14 @@ def build_features(readouts, cutoff_rows, specs, spec_categories):
     cut = filled.iloc[cutoff_rows].reset_index(drop=True)
     t = cut["time_step"].to_numpy()
 
-    # Value at the latest readout at or before (cut-off - RECENT_WINDOW), same vehicle only.
-    left = cut[[ID_COL, "time_step"]].assign(lookup=t - RECENT_WINDOW, _i=np.arange(len(cut)))
-    right = filled[[ID_COL, "time_step"] + sensors].rename(
-        columns={"time_step": "lookup", **{c: f"prev__{c}" for c in sensors}})
-    right = right.assign(prev_time=right["lookup"])
-    prev = pd.merge_asof(left.sort_values("lookup"), right.sort_values("lookup"),
-                         on="lookup", by=ID_COL, direction="backward", allow_exact_matches=True)
-    prev = prev.sort_values("_i").reset_index(drop=True)
-
-    dt = (t - prev["prev_time"].to_numpy()).astype(np.float32)
-    dt[dt <= 0] = np.nan
     age = t.astype(np.float32).copy()
     age[age <= 0] = np.nan
-
     last = cut[sensors].to_numpy(np.float32)
-    change = last - prev[[f"prev__{c}" for c in sensors]].to_numpy(np.float32)
+    lookback = {w: _value_before(filled, cut, sensors, w) for w in TREND_WINDOWS}
+
+    # Value at the latest readout at or before (cut-off - RECENT_WINDOW), same vehicle only.
+    prev, dt = lookback[RECENT_WINDOW]
+    change = last - prev
 
     blocks = {
         "cutoff_time": t,  # float64, so it matches raw time_step exactly
@@ -159,7 +182,35 @@ def build_features(readouts, cutoff_rows, specs, spec_categories):
         total[total == 0] = np.nan
         for c, s in zip(cols, (block / total).T):
             shares[f"share__{c}"] = s
+    # Recent histogram shape: each bin's share of the histogram's increase over the last
+    # RECENT_WINDOW. Cumulative shares barely move late in life; recent ones show current usage.
+    pos = {c: i for i, c in enumerate(sensors)}
+    for g, cols in hists.items():
+        block = change[:, [pos[c] for c in cols]]
+        total = block.sum(axis=1, keepdims=True)
+        total[~(total > 0)] = np.nan
+        for c, s in zip(cols, (block / total).T):
+            shares[f"recent_share__{c}"] = s
     feats = pd.concat([feats, pd.DataFrame(shares)], axis=1)
+
+    # Trends: recent rate / lifetime rate. Ratios of one sensor's own values, so they don't
+    # depend on sensor scale. Per sensor for RECENT_WINDOW; per group total for every window,
+    # plus the short-vs-long acceleration.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lifetime = last / age[:, None]
+        trends = {f"trend__{c}": v for c, v in zip(sensors, ((change / dt[:, None]) / lifetime).T)}
+        pos = {c: i for i, c in enumerate(sensors)}
+        for g, cols in sensor_groups(sensors).items():
+            idx = [pos[c] for c in cols]
+            g_last = last[:, idx].sum(axis=1)
+            g_life = g_last / age
+            g_recent = {}
+            for w, (p, d) in lookback.items():
+                g_recent[w] = (g_last - p[:, idx].sum(axis=1)) / d
+                trends[f"group_trend{w}__{g}"] = g_recent[w] / g_life
+            trends[f"group_accel__{g}"] = g_recent[min(TREND_WINDOWS)] / g_recent[max(TREND_WINDOWS)]
+    trends = pd.DataFrame(trends).replace([np.inf, -np.inf], np.nan).astype(np.float32)
+    feats = pd.concat([feats, trends], axis=1)
 
     out = pd.concat([cut[[ID_COL]], feats], axis=1)
     out = out.merge(specs, on=ID_COL, how="left", validate="m:1")
@@ -202,11 +253,39 @@ def build_train(spec_categories, rng):
     return table
 
 
-def build_eval(split, spec_categories):
+def group_rate_totals(table, sensors):
+    """Per-row lifetime rate summed over each sensor group's bins."""
+    return pd.DataFrame({g: table[[f"rate__{c}" for c in cols]].sum(axis=1, min_count=1)
+                         for g, cols in sensor_groups(sensors).items()})
+
+
+def harmonise_scales(readouts, table, train_table):
+    """Divide each sensor group of `readouts` by its scale factor relative to train.
+
+    Factor = median over the 25/50/75/90th percentiles of (split / train) group-total lifetime
+    rate at the cut-off. Train cut-offs are sampled like validation/test ones, so the two
+    distributions are comparable, and the ratio is flat across percentiles (a pure rescaling)."""
+    sensors = sensor_columns(readouts)
+    ours, ref = group_rate_totals(table, sensors), group_rate_totals(train_table, sensors)
+    factors = {}
+    for g, cols in sensor_groups(sensors).items():
+        qs = [(ours[g].quantile(q), ref[g].quantile(q)) for q in (0.25, 0.5, 0.75, 0.9)]
+        ratios = [a / b for a, b in qs if b > 0 and a > 0]
+        factors[g] = float(np.median(ratios)) if ratios else 1.0
+        readouts[cols] = readouts[cols] / np.float32(factors[g])
+    return factors
+
+
+def build_eval(split, spec_categories, train_table=None, factors_out=None):
     readouts = load_readouts(split)
     specs = pd.read_csv(DATA / f"{split}_specifications.csv")
     last_rows = readouts.groupby(ID_COL).tail(1).index.to_numpy()   # the official cut-off
     table = build_features(readouts, last_rows, specs, spec_categories)
+    if train_table is not None:
+        factors = harmonise_scales(readouts, table, train_table)
+        if factors_out is not None:
+            factors_out[split] = factors
+        table = build_features(readouts, last_rows, specs, spec_categories)
     labels_path = DATA / f"{split}_labels.csv"
     if labels_path.exists():
         labels = pd.read_csv(labels_path)
@@ -222,8 +301,12 @@ def main():
 
     OUT.mkdir(parents=True, exist_ok=True)
     tables = {"train": build_train(spec_categories, rng)}
+    factors = {}
     for split in ("validation", "test"):
-        tables[split] = build_eval(split, spec_categories)
+        tables[split] = build_eval(split, spec_categories, tables["train"], factors)
+    (OUT / "scale_factors.json").write_text(json.dumps(factors, indent=1))
+    print("sensor scale factors vs train (divided out):")
+    print(pd.DataFrame(factors).round(3).T.to_string())
 
     ids = {s: set(t[ID_COL]) for s, t in tables.items()}
     assert not (ids["train"] & ids["validation"]) and not (ids["train"] & ids["test"]) \
