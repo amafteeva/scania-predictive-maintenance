@@ -100,4 +100,4 @@ Category levels (train):
 4. **Values are very skewed** (up to about 1e9), so a log transform is recommended.
 5. **Missing data is low** and mostly the whole `291` group missing together.
 6. **No single feature predicts repair well** (|r| ≤ 0.07), so engineered features are needed.
-7. **Test vehicles have shorter histories than train**, which likely explains their lower values. Normalising by time step should correct for this.
+7. **Validation and test histories are cut short near the end.** Their "last" readout is not a uniformly random one: dropping each train truck's final 0–12 readouts (about 44 time units on average) reproduces the validation cut-off times and readout counts, while a uniform pick does not. That is why validation and test have fewer readouts and lower cumulative values; train cut-offs in `src/build_training_table.py` are sampled the same way. Rates (value per time step) still help compare trucks of different ages.
