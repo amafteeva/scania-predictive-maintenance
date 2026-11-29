@@ -16,6 +16,10 @@ Sources: [`train_model.ipynb`](../train_model.ipynb), [`src/improve_models.py`](
   test cost by less than the noise: the 95% bootstrap interval on test cost is about ±4,500.
 - The MLP is clearly worse than LightGBM (test 32,745 vs 27,153 on the same setup).
 
+![Cost breakdown](figures/1_cost_breakdown.png)
+
+Figures are made by [`make_figures.py`](make_figures.py) (`python3 results/make_figures.py`).
+
 ## How models are scored
 
 - **Metric:** the challenge's total misclassification cost. A missed failure costs 200–500 and a
@@ -46,6 +50,8 @@ Each step was kept only if OOF cost improved.
 | Top 100 / 200 / 300 features | 7,659 / 7,599 / 7,533 | 29,315 / 29,943 / 28,800 | no |
 | Tuned LightGBM (7 random trials) | 7,604 best | — | no: defaults won |
 
+![Experiment log](figures/3_experiment_log.png)
+
 **Scale fix:** before validation and test sensors were rescaled to match train, the same model
 cost 39,365 on validation and 31,506 on test, and it raised alarms on 76% of healthy trucks.
 This was the largest single gain of the project, and OOF cost cannot see it, because OOF uses
@@ -73,6 +79,14 @@ Test confusion matrix (rows are actual classes, columns are predictions):
 | 4 | 16 | 44 |
 
 Submission file: `data/processed/IDA_Industrial_challenge_2024_predictions.csv` (5,045 rows).
+
+![Failures caught by class](figures/2_failures_caught_by_class.png)
+
+![Feature importance](figures/5_feature_importance.png)
+
+*The two strongest features are truck age (`cutoff_time`) and the number of readouts. Next come
+recent usage rates of sensor groups 158, 459 and 397. Section 2 shows that the model keeps most
+of its accuracy without the two age features.*
 
 ![Cost trade-off](figures/cost_tradeoff.png)
 
@@ -129,6 +143,11 @@ indicators, clipping, and one-hot encoding of the truck specifications (1,204 in
 *The MLP overfits within 1–2 epochs in every fold: hold-out loss is lowest at epoch 1–2 and
 then rises. It catches about as many failures as LightGBM but raises about 400 more false
 alarms, so it costs more. Blending it in does not help.*
+
+![Test cost with intervals](figures/4_test_cost_intervals.png)
+
+*The LightGBM rows come from two separate runs (the improvement script and the MLP notebook).
+Their spread, 27,153 to 29,294, gives a sense of how much test cost varies between runs.*
 
 ## Caveats
 
