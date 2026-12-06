@@ -1,0 +1,105 @@
+# Predictive Maintenance for Scania Trucks: Component X
+
+Final data science project. The goal is to predict how close a truck's anonymised engine part, **Component X**, is to failure, using the real-world **SCANIA Component X dataset** from the IDA 2024 Industrial Challenge.
+
+The task is 5-class classification. Each truck's last readout is labelled by how far it is from a failure:
+
+| Class | Time steps before failure |
+|---|---|
+| 0 | more than 48 (or no failure) |
+| 1 | 24–48 |
+| 2 | 12–24 |
+| 3 | 6–12 |
+| 4 | 0–6 |
+
+Models are scored with the challenge's **misclassification cost**, not with accuracy. A missed failure costs 200–500 and a false alarm costs 7–10. See [`src/cost.py`](src/cost.py).
+
+## Results
+
+| | Test cost |
+|---|---:|
+| Always predict 0 (baseline) | 56,100 |
+| Always predict 4 (baseline) | 49,671 |
+| **Final model: LightGBM, 625 features, cost-minimising decisions** | **29,671** |
+| MLP (neural network, same setup)* | 32,745 |
+
+\* Compared with LightGBM at 27,153 from the same run.
+
+- The final model costs **47% less** than the best trivial baseline and catches **100 of 142** failing trucks in the test set.
+- Predictions use the class with the **lowest expected cost**, not the most likely class.
+- Rescaling the sensors in validation and test to match train gave the single biggest improvement.
+- The MLP overfits after 1–2 epochs and raises about 400 more false alarms than LightGBM.
+
+Full write-up and figures: [`results/RESULTS.md`](results/RESULTS.md). EDA: [`eda/EDA_results.md`](eda/EDA_results.md).
+
+## Datasets
+
+| Dataset | Link | Used here |
+|---|---|---|
+| **SCANIA Component X** (2024), main dataset | Swedish National Data Service (SND): https://snd.se/en/catalogue/dataset/2024-34 · DOI: https://doi.org/10.5878/jvb5-d390 | yes |
+| Dataset paper: Kharazian et al., *SCANIA Component X Dataset: A Real-World Multivariate Time Series Dataset for Predictive Maintenance* | https://arxiv.org/abs/2401.15199 | reference |
+| APS Failure at Scania Trucks (2016), an older related dataset | UCI ML Repository: https://archive.ics.uci.edu/dataset/421/aps+failure+at+scania+trucks | no, kept in `data/aps/` for reference only |
+
+The challenge description and dataset documentation are in [`documentation/`](documentation/).
+
+### Getting the data
+
+The Component X files are not committed to this repo. Download them from SND and put the CSVs in `data/`:
+
+```
+data/
+├── train_operational_readouts.csv
+├── train_specifications.csv
+├── train_tte.csv
+├── validation_operational_readouts.csv
+├── validation_specifications.csv
+├── validation_labels.csv
+├── test_operational_readouts.csv
+├── test_specifications.csv
+└── test_labels.csv
+```
+
+## Repository structure
+
+```
+├── eda/                         Exploratory data analysis (eda.py, EDA_results.md)
+├── src/
+│   ├── build_training_table.py  Feature tables: one row per truck at a cut-off readout
+│   ├── cost.py                  Challenge cost matrix and expected-cost decisions
+│   ├── modeling.py              Cross-validation, LightGBM, calibration, bootstrap
+│   ├── mlp.py                   MLP preprocessing and training
+│   ├── improve_models.py        Improvement experiments
+│   └── tune.py                  Hyperparameter search
+├── build_training_table.ipynb   Notebook version of the table builder
+├── train_model.ipynb            Main modelling experiments (LightGBM)
+├── train_mlp_1.ipynb            Neural network experiments
+├── eda_Alina.ipynb              EDA notebook
+├── results/                     RESULTS.md, figures and make_figures.py
+└── documentation/               Challenge and dataset PDFs
+```
+
+## How to run
+
+Requirements: Python 3.10+, plus `numpy`, `pandas`, `pyarrow`, `scikit-learn`, `lightgbm`, `matplotlib` and `jupyter`.
+
+```bash
+pip install numpy pandas pyarrow scikit-learn lightgbm matplotlib jupyter
+
+# run from the project root
+python3 eda/eda.py                     # EDA
+python3 src/build_training_table.py    # builds data/processed/*.parquet
+jupyter notebook train_model.ipynb     # LightGBM experiments
+jupyter notebook train_mlp_1.ipynb     # MLP experiments
+python3 src/improve_models.py          # improvement experiments
+python3 results/make_figures.py        # figures for the report
+```
+
+## Citation
+
+If you use the dataset, cite it as:
+
+> Kharazian, Z., Lindgren, T., Magnússon, S., Steinert, O., & Andersson Reyna, O. (2024). *SCANIA Component X Dataset: A Real-World Multivariate Time Series Dataset for Predictive Maintenance.* Swedish National Data Service. https://doi.org/10.5878/jvb5-d390
+
+## Author
+
+Alina Mafteeva
