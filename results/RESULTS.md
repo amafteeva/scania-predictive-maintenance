@@ -1,8 +1,9 @@
 # Experiment Results — Scania Component X
 
 Final results of the modelling experiments for the IDA 2024 Industrial Challenge.
-Sources: [`train_model.ipynb`](../train_model.ipynb), [`src/improve_models.py`](../src/improve_models.py),
-[`train_mlp_1.ipynb`](../train_mlp_1.ipynb). Raw tables are in `data/processed/` (git-ignored):
+Sources: [`notebooks/03_train_lightgbm.ipynb`](../notebooks/03_train_lightgbm.ipynb),
+[`scripts/improve_models.py`](../scripts/improve_models.py),
+[`notebooks/04_train_mlp.ipynb`](../notebooks/04_train_mlp.ipynb). Raw tables are in `data/processed/` (git-ignored):
 `improvement_results.csv`, `improvement_final_vs_current.csv`, `mlp_results.csv`,
 `mlp_final_comparison.csv`, `tuning_results.csv`.
 
@@ -30,7 +31,7 @@ Figures are made by [`make_figures.py`](make_figures.py) (`python3 results/make_
 - **Selection:** by 5-fold out-of-fold (OOF) cost on train, reported per 1,000 trucks. Validation
   is a second check, and **test was scored only once at the end.**
 
-## 1. Feature and model experiments ([`train_model.ipynb`](../train_model.ipynb))
+## 1. Feature and model experiments ([`03_train_lightgbm.ipynb`](../notebooks/03_train_lightgbm.ipynb))
 
 Each step was kept only if OOF cost improved.
 
@@ -94,7 +95,7 @@ of its accuracy without the two age features.*
 (caution factor k, where k = 1 is the rule as is). Cost is lowest at k ≈ 1–1.25, so the
 expected-cost rule needs no hand-tuning.*
 
-## 2. Improvements ([`src/improve_models.py`](../src/improve_models.py))
+## 2. Improvements ([`scripts/improve_models.py`](../scripts/improve_models.py))
 
 Each change was kept only if it beat the previous best by more than half a fold standard deviation.
 
@@ -126,7 +127,7 @@ Lowest-OOF model vs the final model, with paired 95% bootstrap intervals:
 - **The model does not rely only on truck age.** Without the top-2 features (`cutoff_time`,
   `n_readouts`), validation cost rises by about 5%, which is modest.
 
-## 3. Neural network ([`train_mlp_1.ipynb`](../train_mlp_1.ipynb))
+## 3. Neural network ([`04_train_mlp.ipynb`](../notebooks/04_train_mlp.ipynb))
 
 The MLP is trained on the same table, folds, weights and decision rule as LightGBM. Its
 preprocessing is a signed log, then standardisation, median imputation with missing-value

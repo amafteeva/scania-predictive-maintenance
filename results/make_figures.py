@@ -1,8 +1,11 @@
 """Figures for results/RESULTS.md.
 
-Run from the project root:  python3 results/make_figures.py
-Reads the CSVs in data/processed/ written by src/improve_models.py and train_mlp_1.ipynb.
-Numbers from train_model.ipynb (no CSV is saved there) are copied from its outputs below.
+Run from the project root:
+    python3 results/make_figures.py
+
+Reads the CSVs in data/processed/ written by scripts/improve_models.py and
+notebooks/04_train_mlp.ipynb. Numbers from notebooks/03_train_lightgbm.ipynb (it saves
+no CSV) are copied from its outputs below.
 """
 from pathlib import Path
 
@@ -35,22 +38,33 @@ COST = np.array([[0, 7, 8, 9, 10], [200, 0, 7, 8, 9], [300, 200, 0, 7, 8],
 
 
 def fmt(x):
+    """Format a number with thousands separators and no decimals, e.g. ``29,671``."""
     return f"{x:,.0f}"
 
 
 def subtitle(ax, text):
+    """Write a grey subtitle just above the plot area of ``ax``."""
     ax.text(0, 1.015, text, transform=ax.transAxes, color=INK2, fontsize=9, va="bottom")
 
 
 # ----------------------------------------------------------------------------------------
 # 1. Where the cost comes from: test cost split into missed failures and false alarms
-# Test confusion matrix of the final model (train_model.ipynb, section 7), rows = actual 0-4.
+# Test confusion matrix of the final model (notebooks/03_train_lightgbm.ipynb, section 7), rows = actual 0-4.
 final_cm = {0: (3539, 1364), 1: (11, 15), 2: (6, 9), 3: (9, 32), 4: (16, 44)}   # (pred 0, pred 4)
 test_counts = {k: sum(v) for k, v in final_cm.items()}
 
 
 def split_cost(pred0, pred4):
-    """(missed-failure cost, false-alarm cost, cost of caught failures)."""
+    """Split a model's test cost into its three parts.
+
+    Args:
+        pred0: Actual class -> number of trucks predicted 0.
+        pred4: Actual class -> number of trucks predicted 4.
+
+    Returns:
+        A tuple ``(missed, alarms, caught)``: the cost of missed failures, of false
+        alarms, and of failures that were caught (the small late-warning cost).
+    """
     missed = sum(pred0[c] * COST[c, 0] for c in range(1, 5))
     alarms = pred4[0] * COST[0, 4]
     caught = sum(pred4[c] * COST[c, 4] for c in range(1, 5))
@@ -120,7 +134,7 @@ plt.close(fig)
 
 # ----------------------------------------------------------------------------------------
 # 3. Experiment log: OOF and validation cost, side by side (two scales -> two panels)
-# train_model.ipynb outputs (sections 1-6)
+# notebooks/03_train_lightgbm.ipynb outputs (sections 1-6)
 exp = pd.DataFrame([
     ("Multiclass (528 features)", 7718, 31145, "kept"),
     ("Binary: fails within 48", 7814, 30760, "rejected"),
@@ -135,7 +149,7 @@ exp = pd.DataFrame([
     ("Top 200 features", 7599, 29943, "rejected"),
     ("Top 300 features", 7533, 28800, "rejected"),
 ], columns=["model", "oof", "val", "status"])
-NOISE = 7721 - 7496          # same model re-run (improve_models.py) -> run-to-run noise
+NOISE = 7721 - 7496          # same model re-run (scripts/improve_models.py) -> run-to-run noise
 
 fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 5.2), sharey=True, gridspec_kw={"wspace": 0.08})
 yy = np.arange(len(exp))[::-1]
@@ -173,6 +187,7 @@ mlp_t = mlp[mlp.split == "test"].set_index("model")
 
 
 def interval(s):
+    """Parse an interval string like ``"25,100–34,500"`` into ``(25100.0, 34500.0)``."""
     lo, hi = s.replace(",", "").split("–")
     return float(lo), float(hi)
 
@@ -210,7 +225,7 @@ fig.savefig(OUT / "4_test_cost_intervals.png")
 plt.close(fig)
 
 # ----------------------------------------------------------------------------------------
-# 5. What the model looks at: top 15 features by LightGBM gain (train_model.ipynb, section 5)
+# 5. What the model looks at: top 15 features by LightGBM gain (notebooks/03_train_lightgbm.ipynb, section 5)
 imp15 = pd.Series({
     "cutoff_time": 7506, "n_readouts": 6302, "recent_rate__158_6": 5326, "recent_rate__459_9": 3913,
     "rate__397_0": 3269, "recent_dt": 2940, "recent_rate__397_3": 2817, "rate__459_9": 2633,

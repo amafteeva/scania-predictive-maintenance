@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Improving the Component X models
 #
-# Builds on `train_model.ipynb`. Each step changes one thing and is kept only if the
+# Builds on `notebooks/03_train_lightgbm.ipynb`. Each step changes one thing and is kept only if the
 # **out-of-fold (OOF) cost** improves by more than its noise (the fold-to-fold std).
 #
 # 1. **Honest early stopping.** `modeling.run` used to early-stop on the fold it then scored,
@@ -15,9 +15,9 @@
 # 5. **Blend** the calibrated models.
 # 6. **Robustness check** without `cutoff_time` / `n_readouts` (the top-2 features by gain).
 #
-# Run from the project root after `python src/build_training_table.py`:
-#     python src/improve_models.py            (full, slow: several bagged runs)
-#     QUICK=1 python src/improve_models.py    (1 seed, for a fast first pass)
+# Run from the project root after `python3 src/build_training_table.py`:
+#     python3 scripts/improve_models.py            (full, slow: several bagged runs)
+#     QUICK=1 python3 scripts/improve_models.py    (1 seed, for a fast first pass)
 # Outputs: data/processed/improvement_results.csv and an updated submission file.
 
 # %%
@@ -27,7 +27,9 @@ import time
 import warnings
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent) if "__file__" in globals() else "src")
+# Make src/ importable, whether run as a script, with %run, or pasted into a notebook.
+ROOT = Path(__file__).resolve().parent.parent if "__file__" in globals() else Path.cwd()
+sys.path.insert(0, str(ROOT / "src"))
 warnings.filterwarnings("ignore", category=UserWarning)
 
 import numpy as np
@@ -53,28 +55,48 @@ results, rows = {}, []
 
 
 def record(res, note=""):
-    t = time.time() - record.t0
+    """Score a model, add it to the results table and print a one-line summary.
+
+    Args:
+        res: The model's ``modeling.Result``.
+        note: Free-text note for the results table.
+
+    Returns:
+        ``res`` unchanged, so calls can be chained.
+    """
+    seconds = time.time() - record.t0
     mean, std = M.fold_costs(res, train)
     ev = M.evaluate(res, train, val, val_prior)
     results[res.name] = res
     rows.append({"model": res.name, "oof_cost_per_1k": mean, "oof_fold_std": std,
-                 "val_cost": ev["val_cost"], "minutes": t / 60, "note": note})
+                 "val_cost": ev["val_cost"], "minutes": seconds / 60, "note": note})
     record.t0 = time.time()
-    print(f"{res.name:<55} OOF {mean:7.0f} ± {std:4.0f}   val {ev['val_cost']:7.0f}   ({t/60:.1f} min)", flush=True)
+    print(f"{res.name:<55} OOF {mean:7.0f} ± {std:4.0f}   val {ev['val_cost']:7.0f}   ({seconds/60:.1f} min)",
+          flush=True)
     return res
 
 
-record.t0 = time.time()
+record.t0 = time.time()   # start of the timer for the next record() call
 
 
 def better(a, b):
-    """True if `a` beats `b` on OOF cost by more than half a fold std (otherwise keep `b`)."""
+    """Check whether model ``a`` really beats model ``b`` on out-of-fold cost.
+
+    Args:
+        a: Name of the challenger model.
+        b: Name of the current model.
+
+    Returns:
+        True if ``a`` is cheaper than ``b`` by more than half of ``b``'s fold-to-fold
+        standard deviation; otherwise False (keep ``b``).
+    """
     ra = next(r for r in rows if r["model"] == a)
     rb = next(r for r in rows if r["model"] == b)
     return ra["oof_cost_per_1k"] < rb["oof_cost_per_1k"] - 0.5 * rb["oof_fold_std"]
 
 
 def table():
+    """Return all recorded results as a DataFrame indexed by model name, rounded for display."""
     return pd.DataFrame(rows).set_index("model").round({"oof_cost_per_1k": 0, "oof_fold_std": 0,
                                                        "val_cost": 0, "minutes": 1})
 
@@ -83,7 +105,7 @@ def table():
 
 # %%
 cur = record(M.run("current (early stop on scored fold)", train, val, test, base_feats, "multi", es="fold"),
-             "reproduces train_model.ipynb")
+             "reproduces 03_train_lightgbm.ipynb")
 r1 = record(M.run("inner early stopping", train, val, test, base_feats, "multi"), "honest OOF")
 r2 = record(M.run(f"inner ES + {N_SEEDS}-seed bagging", train, val, test, base_feats, "multi",
                   n_seeds=N_SEEDS)) if N_SEEDS > 1 else r1
@@ -102,6 +124,17 @@ table()
 
 # %%
 def bagged(name, feats, kind, seeds=N_SEEDS):
+    """Train a seed-bagged model and calibrate it.
+
+    Args:
+        name: Model name.
+        feats: Feature columns.
+        kind: ``"multi"``, ``"binary"`` or ``"survival"``.
+        seeds: Number of models per fold to average.
+
+    Returns:
+        The calibrated ``modeling.Result``.
+    """
     res = M.run(name, train, val, test, feats, kind, n_seeds=seeds)
     return M.calibrate(res, train, f"{name} + calibrated")
 

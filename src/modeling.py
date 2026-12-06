@@ -1,28 +1,32 @@
 """Model training and cost-based evaluation for the Component X tables.
 
-Every experiment uses the table's vehicle-grouped `fold` column, trains LightGBM with the
-table's `sample_weight`, and turns probabilities into classes with `cost.decide`. The
-5 fold models are averaged for validation/test predictions (no refit).
+Every experiment uses the table's vehicle-grouped ``fold`` column, trains LightGBM with
+the table's ``sample_weight``, and turns probabilities into classes with
+``cost.decide``. Validation/test predictions are the average of the 5 fold models (no
+refit on all data).
 
-Three model types:
-  multi     5-class classifier
-  binary    "failure within 48" classifier, expanded to 5 classes with the training
-            failure-class mix
-  survival  one classifier per horizon (6/12/24/48): "failure within h". A censored row
-            (unrepaired truck, study ends < h after the cut-off) is unknown for that horizon
-            and left out, so censoring is handled per horizon instead of calling it class 0.
-            Cumulative risks F(6) <= F(12) <= F(24) <= F(48) become class probabilities.
+Three model types (``kind``):
+    multi:    A 5-class classifier.
+    binary:   A "failure within 48" classifier. Its failure risk is spread over classes
+              1-4 using the training failure mix.
+    survival: One classifier per horizon (6/12/24/48), each predicting "failure within
+              h". A censored row (unrepaired truck whose study ends less than h after
+              the cut-off) is unknown for that horizon and left out, so censoring is
+              handled per horizon instead of calling it class 0. The cumulative risks
+              F(6) <= F(12) <= F(24) <= F(48) become class probabilities.
 
-Early stopping (`es`):
-  "inner"   default. Early-stops on ES_FRACTION of the *training* vehicles of each fold, then
-            refits on all training vehicles with that many trees. The scored fold is never
-            seen during training, so out-of-fold cost is an honest selection metric.
-  "fold"    the original behaviour: early-stops on the scored fold itself. The number of
-            trees is then chosen with that fold's labels, so its out-of-fold cost is
-            optimistic. Kept only to reproduce earlier results.
+Early stopping (``es``):
+    inner: The default. Early-stops on ``ES_FRACTION`` of each fold's *training* trucks,
+           then refits on all training trucks with that many trees. The scored fold is
+           never seen during training, so the out-of-fold cost is an honest selection
+           metric.
+    fold:  The original behaviour: early-stops on the scored fold itself. The number of
+           trees is then chosen with that fold's labels, so its out-of-fold cost is
+           optimistic. Kept only to reproduce earlier results.
 
-`n_seeds` > 1 averages several models per fold (different LightGBM seeds and early-stopping
-hold-outs): lower-variance probabilities, which matters because the decision is a threshold.
+``n_seeds`` > 1 averages several models per fold (different LightGBM seeds and
+early-stopping hold-outs). That gives steadier probabilities, which matters because the
+decision is a threshold on them.
 """
 from dataclasses import dataclass, field, replace
 
@@ -35,7 +39,7 @@ import build_training_table as btt
 import cost
 
 HORIZONS = (6, 12, 24, 48)
-ES_FRACTION = 0.15            # share of training vehicles held out for inner early stopping
+ES_FRACTION = 0.15            # share of training trucks held out for inner early stopping
 
 LGB_PARAMS = dict(
     learning_rate=0.05, n_estimators=2000, num_leaves=31, min_child_samples=50,
@@ -47,43 +51,103 @@ EARLY_STOP = 100
 
 @dataclass
 class Result:
+    """Predicted class probabilities of one cross-validated model.
+
+    Attributes:
+        name: Model name, used as its label in result tables.
+        oof: Out-of-fold probabilities on train, shape ``(n_train, 5)``.
+        val: Validation probabilities, shape ``(n_val, 5)``.
+        test: Test probabilities, shape ``(n_test, 5)``.
+        train_prior: Class mix the probabilities are calibrated to. Pass it to
+            ``cost.shift_prior`` as the source prior.
+        importance: Total LightGBM gain per feature, highest first (None for an MLP).
+        n_iter: Number of trees (or epochs) kept for each fitted model.
+    """
+
     name: str
-    oof: np.ndarray                 # (n_train, 5) out-of-fold probabilities, training class mix
-    val: np.ndarray                 # (n_val, 5)
-    test: np.ndarray                # (n_test, 5)
-    train_prior: np.ndarray         # class mix the probabilities are calibrated to
+    oof: np.ndarray
+    val: np.ndarray
+    test: np.ndarray
+    train_prior: np.ndarray
     importance: pd.Series = field(repr=False, default=None)
     n_iter: list = field(default_factory=list)
 
 
 def load_tables():
-    P = btt.OUT
-    train, val, test = (pd.read_parquet(P / f"{s}_table.parquet") for s in ("train", "validation", "test"))
+    """Load the train, validation and test tables built by ``build_training_table.py``.
+
+    Two helper columns are added to train for the survival model: ``gap`` (time from
+    the cut-off to the end of the truck's study) and ``repaired``.
+
+    Returns:
+        A tuple ``(train, val, test)`` of DataFrames.
+    """
+    processed = btt.OUT
+    train, val, test = (pd.read_parquet(processed / f"{split}_table.parquet")
+                        for split in ("train", "validation", "test"))
     tte = pd.read_csv(btt.DATA / "train_tte.csv")
-    t = train[["vehicle_id"]].merge(tte, on="vehicle_id", how="left")
-    train["gap"] = (t["length_of_study_time_step"] - train["cutoff_time"]).to_numpy()
-    train["repaired"] = (t["in_study_repair"] == 1).to_numpy()
+    study = train[["vehicle_id"]].merge(tte, on="vehicle_id", how="left")
+    train["gap"] = (study["length_of_study_time_step"] - train["cutoff_time"]).to_numpy()
+    train["repaired"] = (study["in_study_repair"] == 1).to_numpy()
     return train, val, test
 
 
 def feature_set(train, exclude_prefixes=()):
-    feats = [c for c in btt.feature_columns(train) if c not in ("gap", "repaired")]
-    return [c for c in feats if not c.startswith(tuple(exclude_prefixes))]
+    """List the feature columns, optionally leaving out some feature families.
+
+    Args:
+        train: The training table.
+        exclude_prefixes: Column-name prefixes to drop, e.g. ``("trend__",)``.
+
+    Returns:
+        List of feature column names (never ``gap`` or ``repaired``).
+    """
+    features = [c for c in btt.feature_columns(train) if c not in ("gap", "repaired")]
+    return [c for c in features if not c.startswith(tuple(exclude_prefixes))]
 
 
 def train_weights(train, censored_weight=1.0):
-    w = train["sample_weight"].to_numpy(float).copy()
-    w[train["censored"].to_numpy()] *= censored_weight
-    return w
+    """Return the training weight of each row.
+
+    Args:
+        train: The training table.
+        censored_weight: Extra multiplier for censored rows (uncertain class-0 labels).
+
+    Returns:
+        Array of ``sample_weight`` values, with censored rows scaled by ``censored_weight``.
+    """
+    weights = train["sample_weight"].to_numpy(float).copy()
+    weights[train["censored"].to_numpy()] *= censored_weight
+    return weights
 
 
-def _fit(X, y, w, Xv, yv, wv, objective, num_class=None, overrides=None,
+def _fit(X, y, w, X_eval, y_eval, w_eval, objective, num_class=None, overrides=None,
          es="inner", groups=None, seed=None):
-    """One LightGBM model. Returns (model, number of trees chosen by early stopping).
+    """Fit one LightGBM model with early stopping.
 
-    es="fold":  early-stop on (Xv, yv, wv), the fold being scored (original behaviour).
-    es="inner": early-stop on ES_FRACTION of the training vehicles (`groups`), then refit on
-                all of X with the chosen number of trees. (Xv, yv, wv) are not used."""
+    Args:
+        X: Training features.
+        y: Training labels.
+        w: Training weights.
+        X_eval: Features of the scored fold (used only when ``es="fold"``).
+        y_eval: Labels of the scored fold (used only when ``es="fold"``).
+        w_eval: Weights of the scored fold (used only when ``es="fold"``).
+        objective: LightGBM objective, ``"multiclass"`` or ``"binary"``.
+        num_class: Number of classes for ``"multiclass"``.
+        overrides: Entries that replace ``LGB_PARAMS``.
+        es: ``"inner"`` stops early on a vehicle-grouped share (``ES_FRACTION``) of the
+            training data and then refits on all of it; ``"fold"`` stops early on
+            ``(X_eval, y_eval, w_eval)``.
+        groups: Truck id per training row, so the inner hold-out keeps trucks together.
+        seed: Random seed; defaults to the one in ``LGB_PARAMS``.
+
+    Returns:
+        A tuple ``(model, n_trees)``: the fitted ``LGBMClassifier`` and the number of
+        trees chosen by early stopping.
+
+    Raises:
+        ValueError: If ``es`` is not ``"inner"`` or ``"fold"``.
+    """
     params = dict(LGB_PARAMS, **(overrides or {}), objective=objective)
     if seed is not None:
         params["random_state"] = int(seed)
@@ -92,109 +156,171 @@ def _fit(X, y, w, Xv, yv, wv, objective, num_class=None, overrides=None,
     stop = [lgb.early_stopping(EARLY_STOP, verbose=False)]
 
     if es == "fold":
-        m = lgb.LGBMClassifier(**params)
-        m.fit(X, y, sample_weight=w, eval_X=(Xv,), eval_y=(yv,), eval_sample_weight=[wv], callbacks=stop)
-        return m, m.best_iteration_
+        model = lgb.LGBMClassifier(**params)
+        model.fit(X, y, sample_weight=w, eval_X=(X_eval,), eval_y=(y_eval,),
+                  eval_sample_weight=[w_eval], callbacks=stop)
+        return model, model.best_iteration_
     if es != "inner":
         raise ValueError(es)
 
+    # Hold out a random share of the training trucks, find the number of trees on them,
+    # then refit on all training rows with that many trees.
     rng = np.random.default_rng(params["random_state"])
-    vehicles = np.unique(groups)
-    held = np.isin(groups, rng.choice(vehicles, max(1, int(len(vehicles) * ES_FRACTION)), replace=False))
-    m = lgb.LGBMClassifier(**params)
-    m.fit(X[~held], y[~held], sample_weight=w[~held], eval_X=(X[held],), eval_y=(y[held],),
-          eval_sample_weight=[w[held]], callbacks=stop)
-    n_trees = max(1, int(m.best_iteration_ or params["n_estimators"]))
-    m = lgb.LGBMClassifier(**dict(params, n_estimators=n_trees))
-    m.fit(X, y, sample_weight=w)
-    return m, n_trees
+    trucks = np.unique(groups)
+    held_out = rng.choice(trucks, max(1, int(len(trucks) * ES_FRACTION)), replace=False)
+    held = np.isin(groups, held_out)
+    model = lgb.LGBMClassifier(**params)
+    model.fit(X[~held], y[~held], sample_weight=w[~held], eval_X=(X[held],), eval_y=(y[held],),
+              eval_sample_weight=[w[held]], callbacks=stop)
+    n_trees = max(1, int(model.best_iteration_ or params["n_estimators"]))
+    model = lgb.LGBMClassifier(**dict(params, n_estimators=n_trees))
+    model.fit(X, y, sample_weight=w)
+    return model, n_trees
 
 
 def run(name, train, val, test, features, kind="multi", censored_weight=1.0, params=None,
         es="inner", n_seeds=1):
-    """Cross-validated LightGBM of the given kind. Returns a Result with OOF/val/test probabilities.
-    `params` overrides entries of LGB_PARAMS (used for tuning). `es` and `n_seeds`: see module
-    docstring. Each fold averages `n_seeds` models; validation/test average all fold models."""
+    """Train a cross-validated LightGBM model and collect its probabilities.
+
+    Each fold averages ``n_seeds`` models; validation/test average all the fold models.
+
+    Args:
+        name: Model name for the result tables.
+        train: Training table (from ``load_tables``).
+        val: Validation table.
+        test: Test table.
+        features: Feature columns to use.
+        kind: ``"multi"``, ``"binary"`` or ``"survival"`` (see the module docstring).
+        censored_weight: Weight multiplier for censored rows.
+        params: Entries that replace ``LGB_PARAMS`` (used for tuning).
+        es: Early-stopping mode, ``"inner"`` or ``"fold"`` (see the module docstring).
+        n_seeds: Number of models per fold to average.
+
+    Returns:
+        A ``Result`` with out-of-fold, validation and test probabilities.
+
+    Raises:
+        ValueError: If ``kind`` is not one of the three types.
+    """
     y = train["class_label"].to_numpy()
     w = train_weights(train, censored_weight)
     folds = train["fold"].to_numpy()
-    vid = train[btt.ID_COL].to_numpy()
-    X, Xval, Xtest = train[features], val[features], test[features]
+    truck_ids = train[btt.ID_COL].to_numpy()
+    X, X_val, X_test = train[features], val[features], test[features]
     oof = np.zeros((len(train), 5))
-    pv, pt = np.zeros((len(val), 5)), np.zeros((len(test), 5))
-    imp = pd.Series(0.0, index=features)
+    val_proba, test_proba = np.zeros((len(val), 5)), np.zeros((len(test), 5))
+    importance = pd.Series(0.0, index=features)
     n_iter = []
     if kind == "survival":
-        gap, rep = train["gap"].to_numpy(), train["repaired"].to_numpy()
+        gap, repaired = train["gap"].to_numpy(), train["repaired"].to_numpy()
 
     for k in range(btt.N_FOLDS):
-        tr, va = folds != k, folds == k
+        in_train, in_fold = folds != k, folds == k
         for s in range(n_seeds):
             seed = btt.SEED + 1000 * s + k
-            fit = lambda a, b, yy, obj, nc=None: _fit(X[a], yy[a], w[a], X[b], yy[b], w[b], obj, nc,
-                                                      params, es, vid[a], seed)
+
+            def fit(rows, eval_rows, target, objective, num_class=None):
+                return _fit(X[rows], target[rows], w[rows], X[eval_rows], target[eval_rows], w[eval_rows],
+                            objective, num_class, params, es, truck_ids[rows], seed)
+
             if kind == "multi":
-                m, n = fit(tr, va, y, "multiclass", 5)
-                p_va, p_val, p_test = m.predict_proba(X[va]), m.predict_proba(Xval), m.predict_proba(Xtest)
-                models = [(m, n)]
+                model, n_trees = fit(in_train, in_fold, y, "multiclass", 5)
+                p_fold, p_val, p_test = (model.predict_proba(Z) for Z in (X[in_fold], X_val, X_test))
+                models = [(model, n_trees)]
             elif kind == "binary":
-                yb = (y > 0).astype(int)
-                m, n = fit(tr, va, yb, "binary")
-                mix = cost.class_prior(y[tr], w[tr])[1:]
-                mix = mix / mix.sum()
-                expand = lambda p: np.column_stack([1 - p, p[:, None] * mix])
-                p_va, p_val, p_test = (expand(m.predict_proba(Z)[:, 1]) for Z in (X[va], Xval, Xtest))
-                models = [(m, n)]
+                failed = (y > 0).astype(int)
+                model, n_trees = fit(in_train, in_fold, failed, "binary")
+                # Spread P(failure) over classes 1-4 with the training failure mix.
+                failure_mix = cost.class_prior(y[in_train], w[in_train])[1:]
+                failure_mix = failure_mix / failure_mix.sum()
+
+                def to_classes(p_fail):
+                    return np.column_stack([1 - p_fail, p_fail[:, None] * failure_mix])
+
+                p_fold, p_val, p_test = (to_classes(model.predict_proba(Z)[:, 1])
+                                         for Z in (X[in_fold], X_val, X_test))
+                models = [(model, n_trees)]
             elif kind == "survival":
-                F_oof, F_val, F_test, models = [], [], [], []
+                risk_fold, risk_val, risk_test, models = [], [], [], []
                 for h in HORIZONS:
-                    known = rep | (gap >= h)                      # censored before h -> unknown
-                    yh = (rep & (gap <= h)).astype(int)
-                    m, n = fit(tr & known, va & known, yh, "binary")
-                    F_oof.append(m.predict_proba(X[va])[:, 1])
-                    F_val.append(m.predict_proba(Xval)[:, 1])
-                    F_test.append(m.predict_proba(Xtest)[:, 1])
-                    models.append((m, n))
-                p_va, p_val, p_test = (_cum_to_classes(F) for F in (F_oof, F_val, F_test))
+                    known = repaired | (gap >= h)                 # censored before h -> unknown
+                    fails_within_h = (repaired & (gap <= h)).astype(int)
+                    model, n_trees = fit(in_train & known, in_fold & known, fails_within_h, "binary")
+                    risk_fold.append(model.predict_proba(X[in_fold])[:, 1])
+                    risk_val.append(model.predict_proba(X_val)[:, 1])
+                    risk_test.append(model.predict_proba(X_test)[:, 1])
+                    models.append((model, n_trees))
+                p_fold, p_val, p_test = (_cum_to_classes(F) for F in (risk_fold, risk_val, risk_test))
             else:
                 raise ValueError(kind)
-            oof[va] += p_va / n_seeds
-            pv += p_val / (btt.N_FOLDS * n_seeds)
-            pt += p_test / (btt.N_FOLDS * n_seeds)
-            for m, n in models:
-                imp += pd.Series(m.booster_.feature_importance("gain"), index=features)
-                n_iter.append(n)
 
-    # The prior the probabilities are calibrated to: label mix under the training weights,
-    # except for survival, whose targets are not the class labels -> its mean OOF probability.
+            oof[in_fold] += p_fold / n_seeds
+            val_proba += p_val / (btt.N_FOLDS * n_seeds)
+            test_proba += p_test / (btt.N_FOLDS * n_seeds)
+            for model, n_trees in models:
+                importance += pd.Series(model.booster_.feature_importance("gain"), index=features)
+                n_iter.append(n_trees)
+
+    # The prior the probabilities are calibrated to: the label mix under the training
+    # weights. Survival targets are not the class labels, so for it use the mean OOF
+    # probability instead.
     prior = oof.T @ w / w.sum() if kind == "survival" else cost.class_prior(y, w)
-    return Result(name, oof, pv, pt, prior, imp.sort_values(ascending=False), n_iter)
+    return Result(name, oof, val_proba, test_proba, prior, importance.sort_values(ascending=False), n_iter)
 
 
 def _cum_to_classes(F):
-    """Cumulative failure risks at HORIZONS -> probabilities for classes 0..4."""
-    F = np.maximum.accumulate(np.column_stack(F), axis=1)       # enforce monotone in h
+    """Turn cumulative failure risks into class probabilities.
+
+    Args:
+        F: List of four arrays, P(failure within h) for h in ``HORIZONS``.
+
+    Returns:
+        Probabilities for classes 0-4, shape ``(n, 5)``.
+    """
+    F = np.maximum.accumulate(np.column_stack(F), axis=1)       # risk can't drop as h grows
     F6, F12, F24, F48 = F.T
     return np.column_stack([1 - F48, F48 - F24, F24 - F12, F12 - F6, F6])
 
 
 def blend(name, results):
-    """Average of several Results' probabilities, each first shifted to a common prior."""
+    """Average several models' probabilities after shifting them to a common prior.
+
+    Args:
+        name: Name of the blended model.
+        results: List of ``Result`` objects to average.
+
+    Returns:
+        A ``Result`` whose ``train_prior`` is the mean of the members' priors.
+    """
     common = np.mean([r.train_prior for r in results], axis=0)
-    sh = lambda attr: np.mean([cost.shift_prior(getattr(r, attr), r.train_prior, common) for r in results], axis=0)
-    return Result(name, sh("oof"), sh("val"), sh("test"), common)
+
+    def average(attr):
+        return np.mean([cost.shift_prior(getattr(r, attr), r.train_prior, common) for r in results], axis=0)
+
+    return Result(name, average("oof"), average("val"), average("test"), common)
 
 
 def evaluate(res, train, val, target_prior, test=None):
-    """Costs for one Result.
+    """Compute the costs used to compare models.
 
-    oof_cost_per_1k: weighted OOF cost per 1,000 trucks at the TRAINING class mix (decisions
-                     on unshifted probabilities): the main model-selection number.
-    val_cost:        validation total cost after shifting probabilities to `target_prior`.
-    test_cost:       same on test, only when `test` is passed (final check, not for tuning).
+    Args:
+        res: The model's ``Result``.
+        train: Training table (labels, weights).
+        val: Validation table (labels).
+        target_prior: Class mix to shift validation/test probabilities to.
+        test: Test table. Pass it only for a final check, never for choosing models.
+
+    Returns:
+        Dict with:
+            model: ``res.name``.
+            oof_cost_per_1k: Weighted out-of-fold cost per 1,000 trucks at the training
+                class mix. This is the main number for choosing models.
+            val_cost: Total validation cost after shifting to ``target_prior``.
+            test_cost: Same on test; only present when ``test`` is passed.
     """
     w = train["sample_weight"].to_numpy()
-    oof_pred = cost.decide(cost.shift_prior(res.oof, res.train_prior, cost.class_prior(train["class_label"], w)))
+    train_mix = cost.class_prior(train["class_label"], w)
+    oof_pred = cost.decide(cost.shift_prior(res.oof, res.train_prior, train_mix))
     out = {
         "model": res.name,
         "oof_cost_per_1k": 1000 * cost.total_cost(train["class_label"], oof_pred, w) / w.sum(),
@@ -208,77 +334,136 @@ def evaluate(res, train, val, target_prior, test=None):
 
 
 def confusion(y_true, proba, train_prior, target_prior):
+    """Build the confusion matrix of the cost-minimising predictions.
+
+    Args:
+        y_true: Actual classes.
+        proba: Predicted probabilities, calibrated to ``train_prior``.
+        train_prior: Class mix of ``proba``.
+        target_prior: Class mix to shift to before deciding.
+
+    Returns:
+        DataFrame with actual classes as rows and predicted classes as columns.
+    """
     pred = cost.decide(cost.shift_prior(proba, train_prior, target_prior))
     return pd.crosstab(pd.Series(y_true, name="actual"), pd.Series(pred, name="predicted"))
 
 
 # --------------------------------------------------------------------------- calibration
 def calibrate(res, train, name=None):
-    """Isotonic calibration of the failure probability P(class > 0), cross-fitted.
+    """Calibrate the failure probability P(class > 0) with cross-fitted isotonic regression.
 
-    The decision is effectively a threshold on P(failure), so its calibration decides the
-    cost. For each fold, the calibration map is fitted on the other folds' out-of-fold
-    predictions and applied to this fold, so OOF cost stays honest. Validation/test use a map
-    fitted on all OOF predictions. Classes 1-4 keep their relative shares; only the total
-    failure mass changes. The result is calibrated to the training class mix (weighted), so
-    shift_prior with cost.class_prior(train labels, weights) as the source prior is exact."""
-    y = (train["class_label"].to_numpy() > 0).astype(float)
+    The decision is in effect a threshold on P(failure), so how well that number is
+    calibrated decides the cost. For each fold, the calibration map is fitted on the
+    other folds' out-of-fold predictions and applied to this fold, so the out-of-fold
+    cost stays honest. Validation/test use a map fitted on all out-of-fold predictions.
+    Classes 1-4 keep their relative shares; only the total failure probability changes.
+
+    Args:
+        res: The model's ``Result``.
+        train: Training table (labels, weights, folds).
+        name: Name of the calibrated model; defaults to ``"<name> + calibrated"``.
+
+    Returns:
+        A new ``Result``, calibrated to the weighted training class mix, so
+        ``cost.shift_prior`` with that mix as the source prior is exact.
+    """
+    failed = (train["class_label"].to_numpy() > 0).astype(float)
     w = train["sample_weight"].to_numpy(float)
     folds = train["fold"].to_numpy()
-    fail = lambda p: 1 - p[:, 0]
-    iso = lambda m: IsotonicRegression(y_min=0, y_max=1, out_of_bounds="clip").fit(
-        fail(res.oof)[m], y[m], sample_weight=w[m])
+
+    def p_fail(proba):
+        return 1 - proba[:, 0]
+
+    def fit_isotonic(rows):
+        iso = IsotonicRegression(y_min=0, y_max=1, out_of_bounds="clip")
+        return iso.fit(p_fail(res.oof)[rows], failed[rows], sample_weight=w[rows])
 
     new_oof = np.empty(len(train))
     for k in range(btt.N_FOLDS):
-        new_oof[folds == k] = iso(folds != k).predict(fail(res.oof)[folds == k])
-    full = iso(np.ones(len(train), bool))
+        new_oof[folds == k] = fit_isotonic(folds != k).predict(p_fail(res.oof)[folds == k])
+    full_map = fit_isotonic(np.ones(len(train), bool))
     train_prior = cost.class_prior(train["class_label"], w)
-    mix = train_prior[1:] / train_prior[1:].sum()
+    failure_mix = train_prior[1:] / train_prior[1:].sum()
 
-    def rescale(p, new_fail):
-        old = fail(p)
-        shares = np.where(old[:, None] > 1e-12, p[:, 1:] / np.maximum(old, 1e-12)[:, None], mix)
-        return np.column_stack([1 - new_fail, shares * new_fail[:, None]])
+    def rescale(proba, new_p_fail):
+        """Replace P(failure), keeping each row's split between classes 1-4."""
+        old = p_fail(proba)
+        shares = np.where(old[:, None] > 1e-12, proba[:, 1:] / np.maximum(old, 1e-12)[:, None], failure_mix)
+        return np.column_stack([1 - new_p_fail, shares * new_p_fail[:, None]])
 
     return replace(res, name=name or f"{res.name} + calibrated",
                    oof=rescale(res.oof, new_oof),
-                   val=rescale(res.val, full.predict(fail(res.val))),
-                   test=rescale(res.test, full.predict(fail(res.test))),
+                   val=rescale(res.val, full_map.predict(p_fail(res.val))),
+                   test=rescale(res.test, full_map.predict(p_fail(res.test))),
                    train_prior=train_prior)
 
 
 # --------------------------------------------------------------------------- uncertainty
 def fold_costs(res, train):
-    """OOF cost per 1,000 trucks for each fold separately -> (mean, std). Differences between
-    models smaller than about one std are noise, not improvements."""
+    """Compute the out-of-fold cost per 1,000 trucks for each fold separately.
+
+    Differences between models smaller than about one standard deviation are noise,
+    not improvements.
+
+    Args:
+        res: The model's ``Result``.
+        train: Training table (labels, weights, folds).
+
+    Returns:
+        A tuple ``(mean, std)`` over the folds.
+    """
     w = train["sample_weight"].to_numpy()
     y = train["class_label"].to_numpy()
     folds = train["fold"].to_numpy()
     pred = cost.decide(cost.shift_prior(res.oof, res.train_prior, cost.class_prior(y, w)))
-    per = [1000 * cost.total_cost(y[folds == k], pred[folds == k], w[folds == k]) / w[folds == k].sum()
-           for k in range(btt.N_FOLDS)]
-    return float(np.mean(per)), float(np.std(per, ddof=1))
+    per_fold = []
+    for k in range(btt.N_FOLDS):
+        in_fold = folds == k
+        per_fold.append(1000 * cost.total_cost(y[in_fold], pred[in_fold], w[in_fold]) / w[in_fold].sum())
+    return float(np.mean(per_fold)), float(np.std(per_fold, ddof=1))
 
 
 def predictions(res, split, target_prior):
-    """Cost-minimising classes for 'val' or 'test' after shifting to `target_prior`."""
+    """Return the cost-minimising classes for validation or test.
+
+    Args:
+        res: The model's ``Result``.
+        split: ``"val"`` or ``"test"``.
+        target_prior: Class mix to shift the probabilities to first.
+
+    Returns:
+        Integer array of predicted classes.
+    """
     return cost.decide(cost.shift_prior(getattr(res, split), res.train_prior, target_prior))
 
 
 def bootstrap_cost(y_true, pred, pred_ref=None, n_boot=2000, seed=0):
-    """95% interval of total cost by resampling trucks. With `pred_ref`, also the interval of
-    cost(pred) - cost(pred_ref) on the same resamples (negative = pred is cheaper)."""
+    """Estimate a 95% interval for the total cost by resampling trucks.
+
+    Args:
+        y_true: Actual classes.
+        pred: Predicted classes.
+        pred_ref: Optional predictions of a reference model. If given, the cost
+            difference is also bootstrapped on the same resamples.
+        n_boot: Number of bootstrap resamples.
+        seed: Random seed.
+
+    Returns:
+        Dict with ``cost``, ``cost_lo`` and ``cost_hi``. With ``pred_ref`` also
+        ``diff`` (negative means ``pred`` is cheaper), ``diff_lo``, ``diff_hi`` and
+        ``p_cheaper`` (share of resamples where ``pred`` costs less).
+    """
     y_true = np.asarray(y_true, int)
-    c = cost.COST[y_true, np.asarray(pred, int)]
-    c_ref = None if pred_ref is None else cost.COST[y_true, np.asarray(pred_ref, int)]
+    costs = cost.COST[y_true, np.asarray(pred, int)]
+    ref_costs = None if pred_ref is None else cost.COST[y_true, np.asarray(pred_ref, int)]
     rng = np.random.default_rng(seed)
-    idx = rng.integers(0, len(y_true), (n_boot, len(y_true)))
-    tot = c[idx].sum(axis=1)
-    out = {"cost": float(c.sum()), "cost_lo": float(np.percentile(tot, 2.5)),
-           "cost_hi": float(np.percentile(tot, 97.5))}
-    if c_ref is not None:
-        d = tot - c_ref[idx].sum(axis=1)
-        out |= {"diff": float(c.sum() - c_ref.sum()), "diff_lo": float(np.percentile(d, 2.5)),
-                "diff_hi": float(np.percentile(d, 97.5)), "p_cheaper": float((d < 0).mean())}
+    resamples = rng.integers(0, len(y_true), (n_boot, len(y_true)))
+    totals = costs[resamples].sum(axis=1)
+    out = {"cost": float(costs.sum()), "cost_lo": float(np.percentile(totals, 2.5)),
+           "cost_hi": float(np.percentile(totals, 97.5))}
+    if ref_costs is not None:
+        diffs = totals - ref_costs[resamples].sum(axis=1)
+        out |= {"diff": float(costs.sum() - ref_costs.sum()), "diff_lo": float(np.percentile(diffs, 2.5)),
+                "diff_hi": float(np.percentile(diffs, 97.5)), "p_cheaper": float((diffs < 0).mean())}
     return out

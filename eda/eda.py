@@ -1,4 +1,11 @@
-"""Basic exploratory data analysis of the Scania Component X dataset."""
+"""Basic exploratory data analysis of the Scania Component X dataset.
+
+Prints summaries of the specifications, targets and operational readouts of every split.
+Findings are written up in eda/EDA_results.md.
+
+Run from the project root:
+    python3 eda/eda.py > eda/eda_output.txt
+"""
 from pathlib import Path
 
 import numpy as np
@@ -9,10 +16,19 @@ SPLITS = ["train", "validation", "test"]
 
 
 def section(title):
+    """Print a section heading framed by lines of ``=``."""
     print(f"\n{'=' * 70}\n{title}\n{'=' * 70}")
 
 
 def load_readouts(split):
+    """Load one split's operational readouts with float32 sensor columns.
+
+    Args:
+        split: ``"train"``, ``"validation"`` or ``"test"``.
+
+    Returns:
+        DataFrame with one row per readout, in file order.
+    """
     path = DATA / f"{split}_operational_readouts.csv"
     cols = pd.read_csv(path, nrows=0).columns
     dtypes = {c: np.float32 for c in cols if c not in ("vehicle_id", "time_step")}
@@ -20,6 +36,7 @@ def load_readouts(split):
 
 
 def eda_specifications():
+    """Print the size and missing values of each split's specifications, and train's top levels."""
     section("SPECIFICATIONS")
     for split in SPLITS:
         df = pd.read_csv(DATA / f"{split}_specifications.csv")
@@ -33,6 +50,7 @@ def eda_specifications():
 
 
 def eda_targets():
+    """Print the repair rate and study length in train, and the class mix of validation and test."""
     section("TARGETS")
     tte = pd.read_csv(DATA / "train_tte.csv")
     print(f"train_tte: {tte.shape}")
@@ -49,6 +67,18 @@ def eda_targets():
 
 
 def eda_readouts(split, tte=None):
+    """Print summaries of one split's readouts: shape, sensor groups, missing values and more.
+
+    Also checks that the counters never decrease within a truck (they are cumulative).
+
+    Args:
+        split: ``"train"``, ``"validation"`` or ``"test"``.
+        tte: Optional time-to-event table. If given, the sensors whose last value
+            correlates most with ``in_study_repair`` are listed too.
+
+    Returns:
+        The readouts, sorted by truck and time.
+    """
     section(f"OPERATIONAL READOUTS: {split}")
     df = load_readouts(split)
     features = df.columns.drop(["vehicle_id", "time_step"])

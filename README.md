@@ -62,21 +62,27 @@ data/
 ## Repository structure
 
 ```
-├── eda/                         Exploratory data analysis (eda.py, EDA_results.md)
-├── src/
-│   ├── build_training_table.py  Feature tables: one row per truck at a cut-off readout
-│   ├── cost.py                  Challenge cost matrix and expected-cost decisions
-│   ├── modeling.py              Cross-validation, LightGBM, calibration, bootstrap
-│   ├── mlp.py                   MLP preprocessing and training
-│   ├── improve_models.py        Improvement experiments
-│   └── tune.py                  Hyperparameter search
-├── build_training_table.ipynb   Notebook version of the table builder
-├── train_model.ipynb            Main modelling experiments (LightGBM)
-├── train_mlp_1.ipynb            Neural network experiments
-├── eda_Alina.ipynb              EDA notebook
-├── results/                     RESULTS.md, figures and make_figures.py
-└── documentation/               Challenge and dataset PDFs
+├── src/                             Reusable code, imported by the notebooks and scripts
+│   ├── build_training_table.py      Feature tables: one row per truck at a cut-off readout
+│   ├── cost.py                      Challenge cost matrix and expected-cost decisions
+│   ├── modeling.py                  Cross-validation, LightGBM, calibration, bootstrap
+│   └── mlp.py                       MLP preprocessing and training
+├── notebooks/                       Experiments, numbered in the order they were done
+│   ├── 01_eda.ipynb                 First look at the data
+│   ├── 02_baseline_models.ipynb     First models on the raw readouts (LightGBM, CatBoost, XGBoost)
+│   ├── 03_train_lightgbm.ipynb      Main modelling experiments (LightGBM, cost-based)
+│   ├── 04_train_mlp.ipynb           Neural network vs LightGBM
+│   └── 05_missed_trucks.ipynb       Which failures are missed, and the miss/false-alarm trade-off
+├── scripts/
+│   ├── improve_models.py            Improvement experiments (early stopping, bagging, blending)
+│   └── tune.py                      LightGBM hyperparameter search
+├── eda/                             EDA script and write-up (eda.py, EDA_results.md)
+├── results/                         RESULTS.md, figures and make_figures.py
+└── documentation/                   Challenge and dataset PDFs
 ```
+
+The notebooks find the project root themselves, so they run whether they are opened from
+`notebooks/` or from the project root.
 
 ## How to run
 
@@ -86,12 +92,13 @@ Requirements: Python 3.10+, plus `numpy`, `pandas`, `pyarrow`, `scikit-learn`, `
 pip install numpy pandas pyarrow scikit-learn lightgbm matplotlib jupyter
 
 # run from the project root
-python3 eda/eda.py                     # EDA
-python3 src/build_training_table.py    # builds data/processed/*.parquet
-jupyter notebook train_model.ipynb     # LightGBM experiments
-jupyter notebook train_mlp_1.ipynb     # MLP experiments
-python3 src/improve_models.py          # improvement experiments
-python3 results/make_figures.py        # figures for the report
+python3 eda/eda.py                                # EDA
+python3 src/build_training_table.py               # builds data/processed/*.parquet
+python3 scripts/tune.py                           # optional: hyperparameter search
+jupyter notebook notebooks/03_train_lightgbm.ipynb  # LightGBM experiments
+jupyter notebook notebooks/04_train_mlp.ipynb       # MLP experiments
+python3 scripts/improve_models.py                 # improvement experiments
+python3 results/make_figures.py                   # figures for the report
 ```
 
 ## Citation

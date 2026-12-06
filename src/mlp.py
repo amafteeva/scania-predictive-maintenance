@@ -1,32 +1,38 @@
 """Multilayer perceptron (MLP) for the Component X tables, in the same framework as modeling.py.
 
-Returns a modeling.Result, so evaluate / calibrate / blend / fold_costs / bootstrap_cost work
-unchanged and the MLP can be compared with (and blended with) LightGBM.
+``run`` returns a ``modeling.Result``, so evaluate / calibrate / blend / fold_costs /
+bootstrap_cost work unchanged, and the MLP can be compared (and blended) with LightGBM.
 
 Why the preprocessing matters for a neural network (trees don't need any of it):
-  * counters reach ~1e9 and are very skewed -> signed log1p, then standardise
-  * missing values (NaN, inf from divisions) -> median imputation + a missing-indicator column
-  * outliers -> clip standardised values to [-5, 5]
-  * truck specifications (categorical) -> one-hot
-All of it is fitted on the training part of each fold only, so nothing leaks into the scored fold.
+    * Counters reach ~1e9 and are very skewed -> signed log1p, then standardise.
+    * Missing values (NaN, or inf from divisions) -> median imputation plus a
+      missing-indicator column.
+    * Outliers -> clip the standardised values to [-5, 5].
+    * Truck specifications (categorical) -> one-hot.
+All of it is fitted on the training part of each fold only, so nothing leaks into the
+scored fold.
 
-Training: Adam, mini-batches, L2 penalty, the table's sample_weight. Two losses (MLPConfig.loss):
-  "ce"    weighted cross-entropy (sklearn MLPClassifier). Learns probabilities; the cost rule
-          is applied afterwards by cost.decide.
-  "cost"  the challenge cost itself (NumPy network, CostMLP). Softmax outputs p are treated as
-          a randomised decision, so the loss is the expected cost  sum_k p_k * COST[y, k]
-          (divided by COST.max() to sit on the same scale as cross-entropy). This is the
-          smooth version of total_cost: it pushes probability mass onto the cheapest class
-          for each truck. Pure expected-cost training is non-convex and its gradient vanishes
-          once p is confidently wrong, so `ce_mix` * cross-entropy is added as a stabiliser
-          (ce_mix=0 is pure cost). The outputs are then decision scores tuned for the
-          training class mix, not calibrated probabilities: shift_prior to the validation mix
-          is only approximate for them, and M.calibrate re-calibrates P(failure).
-Early stopping on ES_FRACTION of the *training* vehicles (grouped by vehicle, like
-modeling.run with es="inner"); the epoch with the lowest weighted hold-out loss (the
-training objective) is kept.
+Training: Adam, mini-batches, an L2 penalty and the table's ``sample_weight``. Two losses
+(``MLPConfig.loss``):
+    ce:   Weighted cross-entropy (sklearn ``MLPClassifier``). It learns probabilities;
+          the cost rule is applied afterwards by ``cost.decide``.
+    cost: The challenge cost itself (the NumPy network ``CostMLP``). The softmax outputs
+          p are treated as a randomised decision, so the loss is the expected cost
+          ``sum_k p_k * COST[y, k]``, divided by ``COST.max()`` to sit on the same scale
+          as cross-entropy. This is the smooth version of ``total_cost``: it pushes
+          probability onto the cheapest class for each truck. Pure expected-cost
+          training is non-convex and its gradient vanishes once p is confidently wrong,
+          so ``ce_mix`` times the cross-entropy is added to keep it stable (``ce_mix=0``
+          is pure cost). The outputs are then decision scores tuned to the training
+          class mix, not calibrated probabilities: ``shift_prior`` to the validation mix
+          is only approximate for them, and ``modeling.calibrate`` re-calibrates
+          P(failure).
 
-Requires scikit-learn >= 1.7 (MLPClassifier.partial_fit with sample_weight).
+Early stopping uses ``ES_FRACTION`` of the *training* trucks (grouped by truck, like
+``modeling.run`` with ``es="inner"``); the epoch with the lowest weighted hold-out loss
+(the training objective) is kept.
+
+Requires scikit-learn >= 1.7 (``MLPClassifier.partial_fit`` with ``sample_weight``).
 """
 import copy
 from dataclasses import dataclass, field
@@ -55,16 +61,30 @@ CLASSES = np.arange(5)
 
 @dataclass
 class MLPConfig:
-    hidden: tuple = (256, 128)        # neurons per hidden layer
-    alpha: float = 1e-3               # L2 penalty
-    lr: float = 1e-3                  # Adam learning rate
+    """Settings for one MLP.
+
+    Attributes:
+        hidden: Number of neurons in each hidden layer.
+        alpha: L2 penalty strength.
+        lr: Adam learning rate.
+        batch_size: Mini-batch size.
+        max_epochs: Maximum number of passes over the training data.
+        patience: Stop after this many epochs without improvement on the hold-out.
+        loss: ``"ce"`` (cross-entropy) or ``"cost"`` (expected challenge cost).
+        ce_mix: Only for ``loss="cost"``: weight of the stabilising cross-entropy term.
+    """
+
+    hidden: tuple = (256, 128)
+    alpha: float = 1e-3
+    lr: float = 1e-3
     batch_size: int = 256
     max_epochs: int = 60
-    patience: int = 6                 # stop after this many epochs without improvement
-    loss: str = "ce"                  # "ce" (cross-entropy) or "cost" (expected challenge cost)
-    ce_mix: float = 0.1               # loss="cost" only: weight of the cross-entropy stabiliser
+    patience: int = 6
+    loss: str = "ce"
+    ce_mix: float = 0.1
 
     def label(self):
+        """Return a short readable name, e.g. ``"MLP 128, alpha 0.001"``."""
         out = f"MLP {'-'.join(map(str, self.hidden))}, alpha {self.alpha:g}"
         if self.loss == "cost":
             out += f", cost loss (ce_mix {self.ce_mix:g})"
@@ -73,6 +93,14 @@ class MLPConfig:
 
 @dataclass
 class History:
+    """Loss after every epoch of one training run.
+
+    Attributes:
+        train_loss: Loss on the training part, one value per epoch.
+        val_loss: Loss on the early-stopping hold-out, one value per epoch.
+        best_epoch: Epoch (1-based) whose weights were kept.
+    """
+
     train_loss: list = field(default_factory=list)
     val_loss: list = field(default_factory=list)
     best_epoch: int = 0
@@ -80,18 +108,38 @@ class History:
 
 # --------------------------------------------------------------------------- preprocessing
 def _signed_log1p(x):
+    """Apply ``sign(x) * log(1 + |x|)``, turning inf into NaN so it gets imputed.
+
+    Args:
+        x: Array-like of numbers.
+
+    Returns:
+        Float64 array of the same shape.
+    """
     x = np.asarray(x, dtype=np.float64)
     x = np.where(np.isfinite(x), x, np.nan)
     return np.sign(x) * np.log1p(np.abs(x))
 
 
 def _clip(x):
+    """Clip standardised values to [-5, 5] to limit the effect of outliers."""
     return np.clip(x, -5, 5)
 
 
 def make_preprocessor(train, features):
-    cat = [c for c in features if isinstance(train[c].dtype, pd.CategoricalDtype)]
-    num = [c for c in features if c not in cat]
+    """Build the (unfitted) preprocessing pipeline for the MLP.
+
+    Args:
+        train: Training table, used to tell categorical from numeric columns.
+        features: Feature columns to preprocess.
+
+    Returns:
+        A ``ColumnTransformer``: numeric columns get signed log1p, median imputation
+        with missing indicators, standardisation and clipping; categorical columns get
+        one-hot encoding.
+    """
+    categorical_cols = [c for c in features if isinstance(train[c].dtype, pd.CategoricalDtype)]
+    numeric_cols = [c for c in features if c not in categorical_cols]
     numeric = make_pipeline(
         FunctionTransformer(_signed_log1p, feature_names_out="one-to-one"),
         SimpleImputer(strategy="median", add_indicator=True, keep_empty_features=True),
@@ -102,15 +150,23 @@ def make_preprocessor(train, features):
         SimpleImputer(strategy="constant", fill_value="missing"),
         OneHotEncoder(handle_unknown="ignore", sparse_output=False),
     )
-    return ColumnTransformer([("num", numeric, num), ("cat", categorical, cat)])
+    return ColumnTransformer([("num", numeric, numeric_cols), ("cat", categorical, categorical_cols)])
 
 
 def _as_object(df, features):
-    """Categoricals as plain objects so the imputer/encoder accept unseen levels and NaN."""
+    """Convert categoricals to plain objects so the imputer/encoder accept unseen levels and NaN.
+
+    Args:
+        df: A table.
+        features: Columns to keep.
+
+    Returns:
+        A copy of ``df[features]`` with categorical columns as object dtype.
+    """
     out = df[features].copy()
-    for c in out.columns:
-        if isinstance(out[c].dtype, pd.CategoricalDtype):
-            out[c] = out[c].astype(object)
+    for column in out.columns:
+        if isinstance(out[column].dtype, pd.CategoricalDtype):
+            out[column] = out[column].astype(object)
     return out
 
 
@@ -119,17 +175,39 @@ COST_SCALE = float(cost.COST.max())
 
 
 def cost_loss(y, P, w, ce_mix=0.0):
-    """Weighted mean of expected cost / COST_SCALE  +  ce_mix * cross-entropy."""
+    """Compute the weighted mean expected cost (scaled), plus an optional cross-entropy term.
+
+    Per row: ``sum_k P[k] * COST[y, k] / COST_SCALE - ce_mix * log P[y]``.
+
+    Args:
+        y: Actual classes, shape ``(n,)``.
+        P: Predicted probabilities, shape ``(n, 5)``.
+        w: Row weights, shape ``(n,)``.
+        ce_mix: Weight of the cross-entropy term (0 = pure expected cost).
+
+    Returns:
+        The weighted mean loss as a float.
+    """
     y = np.asarray(y, int)
     P = np.clip(P, 1e-12, 1.0)
-    per = (P * cost.COST[y]).sum(axis=1) / COST_SCALE
+    per_row = (P * cost.COST[y]).sum(axis=1) / COST_SCALE
     if ce_mix:
-        per = per - ce_mix * np.log(P[np.arange(len(y)), y])
-    return float(np.average(per, weights=w))
+        per_row = per_row - ce_mix * np.log(P[np.arange(len(y)), y])
+    return float(np.average(per_row, weights=w))
 
 
 def cost_loss_grad(y, P, w, ce_mix=0.0):
-    """Gradient of cost_loss with respect to the softmax logits (n, 5)."""
+    """Compute the gradient of ``cost_loss`` with respect to the softmax logits.
+
+    Args:
+        y: Actual classes, shape ``(n,)``.
+        P: Softmax outputs, shape ``(n, 5)``.
+        w: Row weights, shape ``(n,)``.
+        ce_mix: Weight of the cross-entropy term.
+
+    Returns:
+        Gradient array of shape ``(n, 5)``, already weighted by ``w / w.sum()``.
+    """
     y = np.asarray(y, int)
     C = cost.COST[y] / COST_SCALE
     G = P * (C - (P * C).sum(axis=1, keepdims=True))      # d E[cost] / d logits
@@ -139,9 +217,23 @@ def cost_loss_grad(y, P, w, ce_mix=0.0):
 
 
 class CostMLP:
-    """Small NumPy MLP (ReLU hidden layers, softmax output) trained with Adam on cost_loss.
-    Same interface as MLPClassifier where fit_one needs it: partial_fit (one epoch) and
-    predict_proba. L2 penalty as in sklearn: alpha/2 * ||W||^2 / batch size."""
+    """Small NumPy MLP (ReLU hidden layers, softmax output) trained with Adam on ``cost_loss``.
+
+    It offers the two methods ``fit_one`` needs from ``MLPClassifier``: ``partial_fit``
+    (one epoch) and ``predict_proba``. The L2 penalty matches sklearn's:
+    ``alpha / 2 * ||W||^2 / batch size``.
+
+    Args:
+        hidden: Number of neurons in each hidden layer.
+        alpha: L2 penalty strength.
+        lr: Adam learning rate.
+        batch_size: Mini-batch size.
+        ce_mix: Weight of the cross-entropy term in the loss.
+        random_state: Seed for weight initialisation and shuffling.
+        beta1: Adam decay rate for the first moment.
+        beta2: Adam decay rate for the second moment.
+        eps: Adam's small constant for numerical stability.
+    """
 
     def __init__(self, hidden, alpha, lr, batch_size, ce_mix, random_state,
                  beta1=0.9, beta2=0.999, eps=1e-8):
@@ -151,62 +243,98 @@ class CostMLP:
         self.params = None
 
     def _init(self, n_in):
+        """Create the weights (Glorot-uniform, as ``MLPClassifier``) and the Adam state."""
         sizes = (n_in, *self.hidden, len(CLASSES))
         self.params = []
-        for a, b in zip(sizes[:-1], sizes[1:]):
-            # Glorot-uniform, as MLPClassifier
-            lim = np.sqrt(6.0 / (a + b))
-            self.params += [self.rng.uniform(-lim, lim, (a, b)), np.zeros(b)]
-        self.m = [np.zeros_like(p) for p in self.params]
-        self.v = [np.zeros_like(p) for p in self.params]
-        self.t = 0
+        for fan_in, fan_out in zip(sizes[:-1], sizes[1:]):
+            limit = np.sqrt(6.0 / (fan_in + fan_out))
+            self.params += [self.rng.uniform(-limit, limit, (fan_in, fan_out)), np.zeros(fan_out)]
+        self.m = [np.zeros_like(p) for p in self.params]   # Adam first moments
+        self.v = [np.zeros_like(p) for p in self.params]   # Adam second moments
+        self.t = 0                                         # Adam step count
 
     def _forward(self, X):
-        acts = [X]
+        """Run the network.
+
+        Args:
+            X: Inputs, shape ``(n, n_in)``.
+
+        Returns:
+            A tuple ``(activations, P)``: the input and each hidden layer's output (the
+            last entry is the output logits), and the softmax probabilities.
+        """
+        activations = [X]
         n_layers = len(self.params) // 2
         for i in range(n_layers):
-            z = acts[-1] @ self.params[2 * i] + self.params[2 * i + 1]
-            acts.append(np.maximum(z, 0) if i < n_layers - 1 else z)
-        z = acts[-1] - acts[-1].max(axis=1, keepdims=True)
+            z = activations[-1] @ self.params[2 * i] + self.params[2 * i + 1]
+            is_hidden = i < n_layers - 1
+            activations.append(np.maximum(z, 0) if is_hidden else z)
+        z = activations[-1] - activations[-1].max(axis=1, keepdims=True)   # for numerical stability
         P = np.exp(z)
-        return acts, P / P.sum(axis=1, keepdims=True)
+        return activations, P / P.sum(axis=1, keepdims=True)
 
     def _step(self, X, y, w):
-        acts, P = self._forward(X)
+        """Do one Adam update on a mini-batch, using backpropagation of ``cost_loss``."""
+        activations, P = self._forward(X)
         delta = cost_loss_grad(y, P, w, self.ce_mix)
         grads = [None] * len(self.params)
         for i in reversed(range(len(self.params) // 2)):
             W = self.params[2 * i]
-            grads[2 * i] = acts[i].T @ delta + self.alpha * W / len(X)
+            grads[2 * i] = activations[i].T @ delta + self.alpha * W / len(X)
             grads[2 * i + 1] = delta.sum(axis=0)
             if i:
-                delta = (delta @ W.T) * (acts[i] > 0)
+                delta = (delta @ W.T) * (activations[i] > 0)    # back through the ReLU
         self.t += 1
         lr = self.lr * np.sqrt(1 - self.b2 ** self.t) / (1 - self.b1 ** self.t)
         for p, g, m, v in zip(self.params, grads, self.m, self.v):
-            m *= self.b1; m += (1 - self.b1) * g
-            v *= self.b2; v += (1 - self.b2) * g * g
+            m *= self.b1
+            m += (1 - self.b1) * g
+            v *= self.b2
+            v += (1 - self.b2) * g * g
             p -= lr * m / (np.sqrt(v) + self.eps)
 
     def partial_fit(self, X, y, sample_weight=None, classes=None):
-        """One epoch of shuffled mini-batches."""
+        """Train for one epoch of shuffled mini-batches.
+
+        Args:
+            X: Preprocessed inputs.
+            y: Actual classes.
+            sample_weight: Optional row weights; batches whose weights sum to 0 are skipped.
+            classes: Ignored; accepted for compatibility with ``MLPClassifier``.
+
+        Returns:
+            self
+        """
         X = np.asarray(X, np.float64)
         if self.params is None:
             self._init(X.shape[1])
         w = np.ones(len(X)) if sample_weight is None else np.asarray(sample_weight, float)
         order = self.rng.permutation(len(X))
         for start in range(0, len(X), self.batch_size):
-            b = order[start:start + self.batch_size]
-            if w[b].sum() > 0:
-                self._step(X[b], y[b], w[b])
+            batch = order[start:start + self.batch_size]
+            if w[batch].sum() > 0:
+                self._step(X[batch], y[batch], w[batch])
         return self
 
     def predict_proba(self, X):
+        """Return the softmax probabilities, shape ``(n, 5)``."""
         return self._forward(np.asarray(X, np.float64))[1]
 
 
 # --------------------------------------------------------------------------- training
 def _make_net(cfg, seed):
+    """Create an untrained network for ``cfg.loss``.
+
+    Args:
+        cfg: The ``MLPConfig``.
+        seed: Random seed.
+
+    Returns:
+        An ``MLPClassifier`` for ``"ce"`` or a ``CostMLP`` for ``"cost"``.
+
+    Raises:
+        ValueError: If ``cfg.loss`` is neither.
+    """
     if cfg.loss == "ce":
         return MLPClassifier(hidden_layer_sizes=cfg.hidden, alpha=cfg.alpha, learning_rate_init=cfg.lr,
                              batch_size=cfg.batch_size, solver="adam", shuffle=True, random_state=seed)
@@ -216,65 +344,103 @@ def _make_net(cfg, seed):
 
 
 def _objective(cfg):
+    """Return the loss function ``f(y, P, w)`` used to track training and stop early.
+
+    Args:
+        cfg: The ``MLPConfig``.
+
+    Returns:
+        ``cost_loss`` for ``loss="cost"``, otherwise the weighted cross-entropy (log loss).
+    """
     if cfg.loss == "cost":
         return lambda y, P, w: cost_loss(y, P, w, cfg.ce_mix)
     return lambda y, P, w: log_loss(y, P, sample_weight=w, labels=CLASSES)
 
 
 def fit_one(X, y, w, groups, cfg, seed):
-    """Train one MLP (loss per cfg.loss) with early stopping on a vehicle-grouped hold-out
-    of (X, y, w). X must already be preprocessed. Returns (best model, History)."""
+    """Train one MLP with early stopping on a hold-out of whole trucks.
+
+    Args:
+        X: Preprocessed training inputs.
+        y: Actual classes.
+        w: Row weights.
+        groups: Truck id per row, so a truck is never split between training and hold-out.
+        cfg: The ``MLPConfig``.
+        seed: Random seed for the hold-out and the network.
+
+    Returns:
+        A tuple ``(model, history)``: the network from the best epoch, and the loss
+        after every epoch.
+    """
     rng = np.random.default_rng(seed)
-    vehicles = np.unique(groups)
-    held = np.isin(groups, rng.choice(vehicles, max(1, int(len(vehicles) * ES_FRACTION)), replace=False))
-    Xt, yt, wt = X[~held], y[~held], w[~held]
-    Xh, yh, wh = X[held], y[held], w[held]
+    trucks = np.unique(groups)
+    held = np.isin(groups, rng.choice(trucks, max(1, int(len(trucks) * ES_FRACTION)), replace=False))
+    X_fit, y_fit, w_fit = X[~held], y[~held], w[~held]
+    X_hold, y_hold, w_hold = X[held], y[held], w[held]
 
     net, objective = _make_net(cfg, seed), _objective(cfg)
-    hist, best, best_loss, wait = History(), None, np.inf, 0
+    history, best, best_loss, epochs_without_gain = History(), None, np.inf, 0
     for epoch in range(1, cfg.max_epochs + 1):
-        net.partial_fit(Xt, yt, sample_weight=wt, classes=CLASSES)
-        hist.train_loss.append(objective(yt, net.predict_proba(Xt), wt))
-        loss = objective(yh, net.predict_proba(Xh), wh)
-        hist.val_loss.append(loss)
+        net.partial_fit(X_fit, y_fit, sample_weight=w_fit, classes=CLASSES)
+        history.train_loss.append(objective(y_fit, net.predict_proba(X_fit), w_fit))
+        loss = objective(y_hold, net.predict_proba(X_hold), w_hold)
+        history.val_loss.append(loss)
         if loss < best_loss - 1e-4:
-            best, best_loss, wait, hist.best_epoch = copy.deepcopy(net), loss, 0, epoch
+            best, best_loss, epochs_without_gain, history.best_epoch = copy.deepcopy(net), loss, 0, epoch
         else:
-            wait += 1
-            if wait >= cfg.patience:
+            epochs_without_gain += 1
+            if epochs_without_gain >= cfg.patience:
                 break
-    return best, hist
+    return best, history
 
 
 def run(name, train, val, test, features, cfg=None, n_seeds=1, censored_weight=1.0, verbose=True):
-    """Cross-validated MLP on the table's vehicle-grouped folds. Same output as modeling.run."""
+    """Train a cross-validated MLP on the table's vehicle-grouped folds.
+
+    Same output as ``modeling.run``, so the result works with the same evaluation tools.
+
+    Args:
+        name: Model name for the result tables.
+        train: Training table.
+        val: Validation table.
+        test: Test table.
+        features: Feature columns to use.
+        cfg: The ``MLPConfig``; defaults to ``MLPConfig()``.
+        n_seeds: Number of networks per fold to average.
+        censored_weight: Weight multiplier for censored rows.
+        verbose: Print the best epoch and loss of every network.
+
+    Returns:
+        A ``modeling.Result``, with two extra attributes: ``histories`` (one ``History``
+        per network) and ``n_inputs`` (number of inputs after preprocessing).
+    """
     cfg = cfg or MLPConfig()
     y = train["class_label"].to_numpy()
     w = M.train_weights(train, censored_weight)
     w = w / w.mean()                               # keep the loss on a sensible scale
     folds = train["fold"].to_numpy()
-    vid = train[btt.ID_COL].to_numpy()
+    truck_ids = train[btt.ID_COL].to_numpy()
     T, V, S = (_as_object(d, features) for d in (train, val, test))
 
     oof = np.zeros((len(train), 5))
-    pv, pt = np.zeros((len(val), 5)), np.zeros((len(test), 5))
+    val_proba, test_proba = np.zeros((len(val), 5)), np.zeros((len(test), 5))
     histories, n_iter = [], []
     for k in range(btt.N_FOLDS):
-        tr, va = folds != k, folds == k
-        prep = make_preprocessor(train, features).fit(T[tr])
-        Xtr, Xva, Xval, Xtest = (prep.transform(Z) for Z in (T[tr], T[va], V, S))
+        in_train, in_fold = folds != k, folds == k
+        prep = make_preprocessor(train, features).fit(T[in_train])
+        X_train, X_fold, X_val, X_test = (prep.transform(Z) for Z in (T[in_train], T[in_fold], V, S))
         for s in range(n_seeds):
             seed = btt.SEED + 1000 * s + k
-            net, hist = fit_one(Xtr, y[tr], w[tr], vid[tr], cfg, seed)
-            oof[va] += net.predict_proba(Xva) / n_seeds
-            pv += net.predict_proba(Xval) / (btt.N_FOLDS * n_seeds)
-            pt += net.predict_proba(Xtest) / (btt.N_FOLDS * n_seeds)
-            histories.append(hist)
-            n_iter.append(hist.best_epoch)
+            net, history = fit_one(X_train, y[in_train], w[in_train], truck_ids[in_train], cfg, seed)
+            oof[in_fold] += net.predict_proba(X_fold) / n_seeds
+            val_proba += net.predict_proba(X_val) / (btt.N_FOLDS * n_seeds)
+            test_proba += net.predict_proba(X_test) / (btt.N_FOLDS * n_seeds)
+            histories.append(history)
+            n_iter.append(history.best_epoch)
             if verbose:
-                print(f"  fold {k} seed {s}: best epoch {hist.best_epoch}, "
-                      f"val loss {min(hist.val_loss):.4f}", flush=True)
-    res = M.Result(name, oof, pv, pt, cost.class_prior(y, w), None, n_iter)
+                print(f"  fold {k} seed {s}: best epoch {history.best_epoch}, "
+                      f"val loss {min(history.val_loss):.4f}", flush=True)
+    res = M.Result(name, oof, val_proba, test_proba, cost.class_prior(y, w), None, n_iter)
     res.histories = histories
-    res.n_inputs = Xtr.shape[1]
+    res.n_inputs = X_train.shape[1]
     return res
