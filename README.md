@@ -16,19 +16,23 @@ Models are scored with the challenge's **misclassification cost**, not with accu
 
 ## Results
 
-| | Test cost |
-|---|---:|
-| Always predict 0 (baseline) | 56,100 |
-| Always predict 4 (baseline) | 49,671 |
-| **Final model: LightGBM, 625 features, cost-minimising decisions** | **29,671** |
-| MLP (neural network, same setup)* | 32,745 |
+| | Test cost (95% interval) | Failures caught | False alarms |
+|---|---:|---:|---:|
+| Always predict 0 (baseline) | 56,100 | 0 / 142 | 0 |
+| Always predict 4 (baseline) | 49,671 | 142 / 142 | 4,903 |
+| **Final model: LightGBM, 625 features, calibrated, cost-minimising decisions** | **27,153** (23,114–31,443) | **112 / 142** | **1,588** |
+| Blend: LightGBM + MLP | 27,530 (23,876–31,483) | 117 / 142 | 1,802 |
+| MLP trained on the cost function (best MLP) | 29,735 (26,111–33,802) | 117 / 142 | 2,013 |
 
-\* Compared with LightGBM at 27,153 from the same run.
+Test set: 5,045 trucks, 142 of them failing. The final model is the one
+[`scripts/inference.py`](scripts/inference.py) trains and serves. An earlier version, which
+early-stopped on the fold it was scored on, cost 29,671; test cost moves by about 2,000
+between comparable runs, so compare models by their intervals, not single numbers.
 
-- The final model costs **47% less** than the best trivial baseline and catches **100 of 142** failing trucks in the test set.
+- The final model costs **45% less** than the best trivial baseline (always predict 4) and catches **112 of 142** failing trucks in the test set.
 - Predictions use the class with the **lowest expected cost**, not the most likely class.
 - Rescaling the sensors in validation and test to match train gave the single biggest improvement.
-- The MLP overfits after 1–2 epochs and raises about 400 more false alarms than LightGBM.
+- The MLP overfits after 1–2 epochs. Even when trained directly on the cost function, it raises about 400 more false alarms than LightGBM; blending the two does not beat LightGBM alone.
 
 Full write-up and figures: [`results/RESULTS.md`](results/RESULTS.md). EDA: [`eda/EDA_results.md`](eda/EDA_results.md).
 

@@ -4,8 +4,8 @@ Run from the project root:
     python3 results/make_figures.py
 
 Reads the CSVs in data/processed/ written by scripts/improve_models.py and
-notebooks/04_train_mlp.ipynb. Numbers from notebooks/03_train_lightgbm.ipynb (it saves
-no CSV) are copied from its outputs below.
+notebooks/04_train_mlp.ipynb. Numbers from notebooks/03_train_lightgbm.ipynb and
+scripts/inference.py (they save no CSV of them) are copied from their outputs below.
 """
 from pathlib import Path
 
@@ -49,8 +49,8 @@ def subtitle(ax, text):
 
 # ----------------------------------------------------------------------------------------
 # 1. Where the cost comes from: test cost split into missed failures and false alarms
-# Test confusion matrix of the final model (notebooks/03_train_lightgbm.ipynb, section 7), rows = actual 0-4.
-final_cm = {0: (3539, 1364), 1: (11, 15), 2: (6, 9), 3: (9, 32), 4: (16, 44)}   # (pred 0, pred 4)
+# Test confusion matrix of the final model ("LightGBM (calibrated)", scripts/inference.py), rows = actual 0-4.
+final_cm = {0: (3315, 1588), 1: (9, 17), 2: (3, 12), 3: (9, 32), 4: (9, 51)}   # (pred 0, pred 4)
 test_counts = {k: sum(v) for k, v in final_cm.items()}
 
 
@@ -77,7 +77,7 @@ rows = {
     "Final model": split_cost({c: v[0] for c, v in final_cm.items()},
                               {c: v[1] for c, v in final_cm.items()}),
 }
-assert round(sum(rows["Final model"])) == 29671, "does not match the notebook's test cost"
+assert round(sum(rows["Final model"])) == 27153, "does not match the final model's test cost"
 
 fig, ax = plt.subplots(figsize=(8, 3.2))
 names = list(rows)[::-1]
@@ -98,7 +98,7 @@ ax.xaxis.set_major_formatter(lambda v, _: fmt(v))
 ax.grid(axis="y", visible=False)
 ax.set_xlabel("total cost on the test set")
 ax.set_title("The final model roughly halves the cost of the naive strategies")
-subtitle(ax, "Test set, 5,045 trucks. Missed failures and false alarms each make up about half of the remaining cost.")
+subtitle(ax, "Test set, 5,045 trucks. False alarms make up about 60% of the remaining cost, missed failures 40%.")
 h, l = ax.get_legend_handles_labels()
 uniq = dict(zip(l, h))
 ax.legend(uniq.values(), uniq.keys(), frameon=False, loc="lower right", fontsize=9)
@@ -127,7 +127,7 @@ ax.xaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
 ax.grid(axis="y", visible=False)
 ax.set_xlabel("share of failing trucks in the class (time units until failure)")
 ax.set_title("Failures due within 12 time units are caught more often than later ones")
-subtitle(ax, "Final model, test set, 142 failing trucks. The 16 missed class-4 trucks alone cost 8,000.")
+subtitle(ax, "Final model, test set, 142 failing trucks. The 9 missed class-4 trucks alone cost 4,500.")
 ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(0, -0.2), ncol=2, fontsize=9)
 fig.savefig(OUT / "2_failures_caught_by_class.png")
 plt.close(fig)
@@ -138,7 +138,7 @@ plt.close(fig)
 exp = pd.DataFrame([
     ("Multiclass (528 features)", 7718, 31145, "kept"),
     ("Binary: fails within 48", 7814, 30760, "rejected"),
-    ("+ recent histogram shares", 7496, 29559, "final"),
+    ("+ recent histogram shares", 7496, 29559, "final"),   # the final model's feature set
     ("+ trend features", 7703, 28817, "rejected"),
     ("Censored rows ×0.5", 7700, 29076, "rejected"),
     ("Censored rows ×0.25", 7820, 31889, "rejected"),
@@ -174,7 +174,7 @@ for lbl, s in zip(a1.get_yticklabels(), exp.status):
 fig.suptitle("Most feature and model changes stayed within the noise", x=0.125, ha="left",
              fontsize=12, fontweight="bold", y=1.03)
 fig.text(0.125, 0.975, "Selected by out-of-fold cost (left). Validation (right) was a second check. "
-         "Blue marks the final model.", color=INK2, fontsize=9)
+         "Blue marks the feature set the final model uses.", color=INK2, fontsize=9)
 fig.savefig(OUT / "3_experiment_log.png")
 plt.close(fig)
 
@@ -193,7 +193,7 @@ def interval(s):
 
 
 models = [
-    ("Final model (re-run)", "gradient boosting", imp_t.loc["current", "cost"],
+    ("Notebook 03 model (re-run)", "gradient boosting", imp_t.loc["current", "cost"],
      imp_t.loc["current", "cost_lo"], imp_t.loc["current", "cost_hi"]),
     ("Blend: binary + multi, calibrated", "gradient boosting",
      imp_t.loc["blend: binary | multi + calibrated", "cost"],
@@ -204,7 +204,7 @@ models = [
 # so look it up instead of hard-coding it.
 mlp_name = next(n for n in mlp_t.index if n.startswith("MLP"))
 mlp_label = "MLP (cost loss), calibrated" if "cost loss" in mlp_name else "MLP, calibrated"
-for name, label, fam in (("LightGBM (calibrated)", "LightGBM, honest early stopping, calibrated", "gradient boosting"),
+for name, label, fam in (("LightGBM (calibrated)", "Final model: LightGBM, calibrated", "gradient boosting"),
                          ("blend: LightGBM + MLP (calibrated)", "Blend: LightGBM + MLP, calibrated", "ensemble"),
                          (mlp_name, mlp_label, "neural network")):
     lo, hi = interval(mlp_t.loc[name, "95% interval"])
@@ -223,7 +223,7 @@ ax.grid(axis="y", visible=False)
 ax.set_xlim(20000, 41000)
 ax.xaxis.set_major_formatter(lambda v, _: fmt(v))
 ax.set_xlabel("total cost on the test set (dot) with 95% bootstrap interval (line)")
-ax.set_title("On test, the LightGBM variants are indistinguishable; the MLP is worse")
+ax.set_title("On test, all models overlap; the MLP alone is the most expensive")
 subtitle(ax, "Blue: gradient boosting. Orange: includes the MLP. For reference, always predicting 4 costs 49,671.")
 fig.savefig(OUT / "4_test_cost_intervals.png")
 plt.close(fig)

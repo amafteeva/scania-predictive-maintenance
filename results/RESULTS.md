@@ -3,19 +3,25 @@
 Final results of the modelling experiments for the IDA 2024 Industrial Challenge.
 Sources: [`notebooks/03_train_lightgbm.ipynb`](../notebooks/03_train_lightgbm.ipynb),
 [`scripts/improve_models.py`](../scripts/improve_models.py),
-[`notebooks/04_train_mlp.ipynb`](../notebooks/04_train_mlp.ipynb). Raw tables are in `data/processed/` (git-ignored):
+[`notebooks/04_train_mlp.ipynb`](../notebooks/04_train_mlp.ipynb),
+[`scripts/inference.py`](../scripts/inference.py). Raw tables are in `data/processed/` (git-ignored):
 `improvement_results.csv`, `improvement_final_vs_current.csv`, `mlp_results.csv`,
 `mlp_final_comparison.csv`, `tuning_results.csv`.
 
 ## Summary
 
-- **Final model:** LightGBM, 5-class, 625 features (`multi + recent shares`), cost-minimising decision rule.
-- **Test cost: 29,671**, which is 47% below "always predict 0" (56,100) and 40% below "always predict 4" (49,671).
-- It catches **100 of 142** failing trucks in test, at the price of **1,364 false alarms** among 4,903 healthy trucks.
-  Missed failures and false alarms each make up about half of the cost.
-- Every later improvement (honest early stopping, calibration, blending, trend features, an MLP) moved
-  test cost by less than the noise: the 95% bootstrap interval on test cost is about ±4,500.
-- The MLP is clearly worse than LightGBM (test 32,745 vs 27,153 on the same setup).
+- **Final model:** LightGBM, 5-class, 625 features (`multi + recent shares`), early stopping on
+  held-out training trucks, isotonic calibration of P(failure), cost-minimising decision rule.
+  [`scripts/inference.py`](../scripts/inference.py) trains it and predicts for new trucks (section 4).
+- **Test cost: 27,153** (95% interval 23,114–31,443), which is 52% below "always predict 0" (56,100)
+  and 45% below "always predict 4" (49,671).
+- It catches **112 of 142** failing trucks in test, at the price of **1,588 false alarms** among
+  4,903 healthy trucks. False alarms make up about 60% of the cost, missed failures 40%.
+- The notebook 03 model it replaced cost 29,671 on test. The two differ in early stopping and
+  calibration, but the gap is within the noise: test cost moves by about 2,000 between comparable
+  runs, and its 95% bootstrap interval is about ±4,000.
+- The MLP, even trained directly on the cost function, is more expensive than LightGBM (test 29,735
+  vs 27,153), and blending it in does not help (27,530).
 
 ![Cost breakdown](figures/1_cost_breakdown.png)
 
@@ -41,7 +47,7 @@ Each step was kept only if OOF cost improved.
 | Always predict 4 | 9,771 | 49,566 | baseline |
 | Multiclass (528 features) | 7,718 | 31,145 | yes |
 | Binary "fails within 48" | 7,814 | 30,760 | no |
-| **+ recent histogram shares (625 features)** | **7,496** | **29,559** | **yes: final** |
+| **+ recent histogram shares (625 features)** | **7,496** | **29,559** | **yes: final feature set** |
 | + trend features (786) | 7,703 | 28,817 | no |
 | Censored rows weighted ×0.5 | 7,700 | 29,076 | no |
 | Censored rows weighted ×0.25 | 7,820 | 31,889 | no |
@@ -58,7 +64,10 @@ cost 39,365 on validation and 31,506 on test, and it raised alarms on 76% of hea
 This was the largest single gain of the project, and OOF cost cannot see it, because OOF uses
 train data only.
 
-### Final model on validation and test
+### Notebook 03 model on validation and test
+
+This was the final model until section 2 changed its early stopping and added calibration.
+The current final model's numbers are in section 4.
 
 | | Validation | Test |
 |---|---:|---:|
@@ -81,8 +90,6 @@ Test confusion matrix (rows are actual classes, columns are predictions):
 
 Submission file: `data/processed/IDA_Industrial_challenge_2024_predictions.csv` (5,045 rows).
 
-![Failures caught by class](figures/2_failures_caught_by_class.png)
-
 ![Feature importance](figures/5_feature_importance.png)
 
 *The two strongest features are truck age (`cutoff_time`) and the number of readouts. Next come
@@ -103,7 +110,7 @@ Each change was kept only if it beat the previous best by more than half a fold 
 |---|---:|---:|
 | Final model, re-run | 7,721 ± 186 | 29,311 |
 | Honest early stopping (on training vehicles) | 7,704 ± 218 | 29,530 |
-| + calibration | 7,827 ± 122 | 29,638 |
+| **+ calibration (final model, section 4)** | **7,827 ± 122** | **29,638** |
 | Multi + trends + calibrated | 7,708 ± 202 | 28,732 |
 | Binary + calibrated | 7,608 ± 320 | 28,156 |
 | Survival + calibrated | 9,095 ± 285 | 35,804 |
@@ -120,10 +127,13 @@ Lowest-OOF model vs the final model, with paired 95% bootstrap intervals:
 
 **Takeaways**
 
-- **Run-to-run noise is about 200 per 1,000 trucks.** Re-running the final model with the same
+- **Run-to-run noise is about 200 per 1,000 trucks.** Re-running the notebook 03 model with the same
   settings gave OOF 7,721 instead of 7,496. Most of the differences in section 1 are within this noise.
-- **The blend does not reliably beat the final model.** It is slightly cheaper on validation and
-  slightly dearer on test, and both intervals include zero. The final model is kept because it is simpler.
+- **The blend does not reliably beat the notebook 03 model.** It is slightly cheaper on validation and
+  slightly dearer on test, and both intervals include zero.
+- **The final model is the calibrated single LightGBM.** Its out-of-fold cost is honest (early
+  stopping never sees the scored fold, unlike the re-run's 7,721), its probabilities are calibrated,
+  and it is simpler than a blend, which was not reliably better.
 - **The model does not rely only on truck age.** Without the top-2 features (`cutoff_time`,
   `n_readouts`), validation cost rises by about 5%, which is modest.
 
@@ -133,27 +143,82 @@ The MLP is trained on the same table, folds, weights and decision rule as LightG
 preprocessing is a signed log, then standardisation, median imputation with missing-value
 indicators, clipping, and one-hot encoding of the truck specifications (1,204 inputs).
 
+Two losses were tried:
+
+- **Cross-entropy**, then the expected-cost decision rule, as for LightGBM.
+- **The challenge cost itself** ([`src/mlp.py`](../src/mlp.py), `loss="cost"`): the loss is the
+  expected cost under the network's softmax outputs, Σₖ pₖ · COST[actual, k], plus a small
+  cross-entropy term (`ce_mix`) for stable training.
+
+All MLPs average 3 seeds per fold.
+
+| MLP | OOF cost / 1k (± fold std) | Val cost |
+|---|---:|---:|
+| 128, α = 0.001, cross-entropy | 7,725 ± 241 | 31,278 |
+| 256-128, α = 0.001, cross-entropy | 7,716 ± 277 | 30,643 |
+| 256-128-64, α = 0.01, cross-entropy | 7,759 ± 117 | 30,330 |
+| **128, α = 0.001, cost loss (ce_mix 0.1)** | **7,632 ± 361** | 31,378 |
+| 128, α = 0.001, pure cost loss (ce_mix 0) | 8,262 ± 192 | 41,496 |
+| 256-128, α = 0.001, cost loss (ce_mix 0.1) | 7,731 ± 365 | 32,001 |
+
+The cost-loss MLP has the lowest OOF cost, but by less than its fold spread. Pure cost loss fails
+on validation: the outputs become decision scores rather than probabilities, so the shift to the
+validation class mix no longer works.
+
 | Model | OOF cost / 1k | Test cost (95% CI) | Failures caught | False alarms | P(cheaper than LightGBM) |
 |---|---:|---:|---:|---:|---:|
-| LightGBM (calibrated) | 7,827 ± 122 | 27,153 (23,114–31,443) | 112 / 142 | 1,588 | — |
-| MLP 128, α = 0.001 (calibrated) | 7,949 ± 178 | 32,745 (28,358–37,406) | 110 / 142 | 1,995 | 0.00 |
-| Blend: LightGBM + MLP (calibrated) | 7,687 ± 191 | 29,951 (25,437–34,423) | 108 / 142 | 1,688 | 0.00 |
+| LightGBM (calibrated), final model | 7,827 ± 122 | 27,153 (23,114–31,443) | 112 / 142 | 1,588 | — |
+| MLP, cost loss (calibrated) | 7,619 ± 328 | 29,735 (26,111–33,802) | 117 / 142 | 2,013 | 0.06 |
+| Blend: LightGBM + MLP (calibrated) | 7,548 ± 284 | 27,530 (23,876–31,483) | 117 / 142 | 1,802 | 0.38 |
 
 ![MLP learning curve](figures/mlp_learning_curve.png)
 
-*The MLP overfits within 1–2 epochs in every fold: hold-out loss is lowest at epoch 1–2 and
-then rises. It catches about as many failures as LightGBM but raises about 400 more false
-alarms, so it costs more. Blending it in does not help.*
+*The MLP overfits within a few epochs in every fold (1–2 with cross-entropy, 1–4 with the cost
+loss): hold-out loss is lowest early and then rises. Trained on cost it catches 5 more failures
+than LightGBM but raises about 400 more false alarms, so it costs more. Blending it in does not
+beat LightGBM alone.*
 
 ![Test cost with intervals](figures/4_test_cost_intervals.png)
 
 *The LightGBM rows come from two separate runs (the improvement script and the MLP notebook).
 Their spread, 27,153 to 29,294, gives a sense of how much test cost varies between runs.*
 
+## 4. Final model ([`scripts/inference.py`](../scripts/inference.py))
+
+`python3 scripts/inference.py fit` trains the final model and saves it to `models/`;
+`python3 scripts/inference.py predict --readouts … --specs …` predicts for new trucks from raw
+files in the challenge format. Predicting from the raw test files reproduces the numbers below
+exactly.
+
+| | Validation | Test |
+|---|---:|---:|
+| Total cost | 29,638 | 27,153 |
+| Failures caught (predicted 4) | 104 / 136 | 112 / 142 |
+| Failures missed | 32 | 30 |
+| False alarms | 1,631 / 4,910 | 1,588 / 4,903 |
+| Cost of missed failures | 13,000 | 10,800 |
+| Cost of false alarms | 16,310 | 15,880 |
+
+Test confusion matrix (rows are actual classes, columns are predictions):
+
+| actual | pred 0 | pred 4 |
+|---|---:|---:|
+| 0 | 3,315 | 1,588 |
+| 1 | 9 | 17 |
+| 2 | 3 | 12 |
+| 3 | 9 | 32 |
+| 4 | 9 | 51 |
+
+![Failures caught by class](figures/2_failures_caught_by_class.png)
+
+Compared with the notebook 03 model, it catches 12 more failures (7 more of class 4) for 224 more
+false alarms.
+
 ## Caveats
 
-- **The improvement runs and the MLP runs are quick passes,** with 1 seed per fold and 1 MLP size.
-  The full runs (5-seed bagging, larger MLPs) have not been done yet.
+- **The improvement runs are a quick pass** with 1 seed per fold, and the final model also uses 1 seed
+  (`inference.py fit --seeds` can average more). The MLP comparison is the full run: 3 seeds per
+  fold, 6 configurations.
 - **Test confidence intervals are wide (about ±4,500)** because there are only 142 failing trucks,
   so test differences under about 2,500 should not be read as real.
 - **Labels for censored trucks are uncertain.** Unrepaired trucks whose study ends soon after
