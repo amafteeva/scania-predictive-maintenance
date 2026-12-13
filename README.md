@@ -75,6 +75,7 @@ data/
 │   └── 05_missed_trucks.ipynb       Which failures are missed, and the miss/false-alarm trade-off
 ├── scripts/
 │   ├── improve_models.py            Improvement experiments (early stopping, bagging, blending)
+│   ├── inference.py                 Train/save the final model and predict for new trucks
 │   └── tune.py                      LightGBM hyperparameter search
 ├── eda/                             EDA script and write-up (eda.py, EDA_results.md)
 ├── results/                         RESULTS.md, figures and make_figures.py
@@ -101,6 +102,10 @@ jupyter notebook notebooks/03_train_lightgbm.ipynb  # LightGBM experiments
 jupyter notebook notebooks/04_train_mlp.ipynb       # MLP experiments
 python3 scripts/improve_models.py                 # improvement experiments
 python3 results/make_figures.py                   # figures for the report
+
+# inference: train and save the final model, then predict for new trucks from raw CSVs
+python3 scripts/inference.py fit                  # -> models/component_x_lightgbm.joblib
+python3 scripts/inference.py predict --readouts <readouts.csv> --specs <specifications.csv> --out predictions.csv
 ```
 
 ## Citation

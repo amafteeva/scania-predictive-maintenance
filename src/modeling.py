@@ -62,6 +62,10 @@ class Result:
             ``cost.shift_prior`` as the source prior.
         importance: Total LightGBM gain per feature, highest first (None for an MLP).
         n_iter: Number of trees (or epochs) kept for each fitted model.
+        models: The fitted fold models, only when ``run(..., keep_models=True)``: one
+            list of LightGBM classifiers per (fold, seed), averaged for new data.
+        calibrator: Set by ``calibrate``: ``(isotonic map fitted on all out-of-fold
+            predictions, failure-class mix)``, for ``apply_calibration`` on new data.
     """
 
     name: str
@@ -71,6 +75,8 @@ class Result:
     train_prior: np.ndarray
     importance: pd.Series = field(repr=False, default=None)
     n_iter: list = field(default_factory=list)
+    models: list = field(repr=False, default_factory=list)
+    calibrator: tuple = field(repr=False, default=None)
 
 
 def load_tables():
@@ -179,7 +185,7 @@ def _fit(X, y, w, X_eval, y_eval, w_eval, objective, num_class=None, overrides=N
 
 
 def run(name, train, val, test, features, kind="multi", censored_weight=1.0, params=None,
-        es="inner", n_seeds=1):
+        es="inner", n_seeds=1, keep_models=False):
     """Train a cross-validated LightGBM model and collect its probabilities.
 
     Each fold averages ``n_seeds`` models; validation/test average all the fold models.
@@ -195,6 +201,8 @@ def run(name, train, val, test, features, kind="multi", censored_weight=1.0, par
         params: Entries that replace ``LGB_PARAMS`` (used for tuning).
         es: Early-stopping mode, ``"inner"`` or ``"fold"`` (see the module docstring).
         n_seeds: Number of models per fold to average.
+        keep_models: Keep the fitted models in ``Result.models`` (needed to predict on
+            new data, see ``scripts/inference.py``).
 
     Returns:
         A ``Result`` with out-of-fold, validation and test probabilities.
@@ -210,7 +218,7 @@ def run(name, train, val, test, features, kind="multi", censored_weight=1.0, par
     oof = np.zeros((len(train), 5))
     val_proba, test_proba = np.zeros((len(val), 5)), np.zeros((len(test), 5))
     importance = pd.Series(0.0, index=features)
-    n_iter = []
+    n_iter, kept = [], []
     if kind == "survival":
         gap, repaired = train["gap"].to_numpy(), train["repaired"].to_numpy()
 
@@ -257,6 +265,8 @@ def run(name, train, val, test, features, kind="multi", censored_weight=1.0, par
             oof[in_fold] += p_fold / n_seeds
             val_proba += p_val / (btt.N_FOLDS * n_seeds)
             test_proba += p_test / (btt.N_FOLDS * n_seeds)
+            if keep_models:
+                kept.append([model for model, _ in models])
             for model, n_trees in models:
                 importance += pd.Series(model.booster_.feature_importance("gain"), index=features)
                 n_iter.append(n_trees)
@@ -265,7 +275,8 @@ def run(name, train, val, test, features, kind="multi", censored_weight=1.0, par
     # weights. Survival targets are not the class labels, so for it use the mean OOF
     # probability instead.
     prior = oof.T @ w / w.sum() if kind == "survival" else cost.class_prior(y, w)
-    return Result(name, oof, val_proba, test_proba, prior, importance.sort_values(ascending=False), n_iter)
+    return Result(name, oof, val_proba, test_proba, prior, importance.sort_values(ascending=False), n_iter,
+                  kept)
 
 
 def _cum_to_classes(F):
@@ -385,18 +396,34 @@ def calibrate(res, train, name=None):
     full_map = fit_isotonic(np.ones(len(train), bool))
     train_prior = cost.class_prior(train["class_label"], w)
     failure_mix = train_prior[1:] / train_prior[1:].sum()
-
-    def rescale(proba, new_p_fail):
-        """Replace P(failure), keeping each row's split between classes 1-4."""
-        old = p_fail(proba)
-        shares = np.where(old[:, None] > 1e-12, proba[:, 1:] / np.maximum(old, 1e-12)[:, None], failure_mix)
-        return np.column_stack([1 - new_p_fail, shares * new_p_fail[:, None]])
+    calibrator = (full_map, failure_mix)
 
     return replace(res, name=name or f"{res.name} + calibrated",
-                   oof=rescale(res.oof, new_oof),
-                   val=rescale(res.val, full_map.predict(p_fail(res.val))),
-                   test=rescale(res.test, full_map.predict(p_fail(res.test))),
-                   train_prior=train_prior)
+                   oof=_replace_p_fail(res.oof, new_oof, failure_mix),
+                   val=apply_calibration(res.val, calibrator),
+                   test=apply_calibration(res.test, calibrator),
+                   train_prior=train_prior, calibrator=calibrator)
+
+
+def _replace_p_fail(proba, new_p_fail, failure_mix):
+    """Replace P(failure), keeping each row's split between classes 1-4."""
+    old = 1 - proba[:, 0]
+    shares = np.where(old[:, None] > 1e-12, proba[:, 1:] / np.maximum(old, 1e-12)[:, None], failure_mix)
+    return np.column_stack([1 - new_p_fail, shares * new_p_fail[:, None]])
+
+
+def apply_calibration(proba, calibrator):
+    """Apply a calibration from ``calibrate`` (``Result.calibrator``) to new probabilities.
+
+    Args:
+        proba: Uncalibrated probabilities from the same model, shape ``(n, 5)``.
+        calibrator: ``(isotonic map, failure-class mix)`` from ``Result.calibrator``.
+
+    Returns:
+        Calibrated probabilities, at the weighted training class mix.
+    """
+    full_map, failure_mix = calibrator
+    return _replace_p_fail(proba, full_map.predict(1 - proba[:, 0]), failure_mix)
 
 
 # --------------------------------------------------------------------------- uncertainty

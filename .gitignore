@@ -6,3 +6,6 @@ data/
 # Python / Jupyter
 __pycache__/
 .ipynb_checkpoints/
+
+# Trained model bundles (scripts/inference.py fit) - rebuild locally
+models/
