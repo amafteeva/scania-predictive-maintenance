@@ -200,9 +200,13 @@ models = [
      imp_t.loc["blend: binary | multi + calibrated", "cost_lo"],
      imp_t.loc["blend: binary | multi + calibrated", "cost_hi"]),
 ]
+# The MLP's name depends on the settings of the last notebook run (size, alpha, loss),
+# so look it up instead of hard-coding it.
+mlp_name = next(n for n in mlp_t.index if n.startswith("MLP"))
+mlp_label = "MLP (cost loss), calibrated" if "cost loss" in mlp_name else "MLP, calibrated"
 for name, label, fam in (("LightGBM (calibrated)", "LightGBM, honest early stopping, calibrated", "gradient boosting"),
                          ("blend: LightGBM + MLP (calibrated)", "Blend: LightGBM + MLP, calibrated", "ensemble"),
-                         ("MLP 128, alpha 0.001 (calibrated)", "MLP, calibrated", "neural network")):
+                         (mlp_name, mlp_label, "neural network")):
     lo, hi = interval(mlp_t.loc[name, "95% interval"])
     models.append((label, fam, mlp_t.loc[name, "cost"], lo, hi))
 models.sort(key=lambda m: m[2])
