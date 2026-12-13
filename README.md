@@ -76,7 +76,8 @@ data/
 │   ├── 02_baseline_models.ipynb     First models on the raw readouts (LightGBM, CatBoost, XGBoost)
 │   ├── 03_train_lightgbm.ipynb      Main modelling experiments (LightGBM, cost-based)
 │   ├── 04_train_mlp.ipynb           Neural network vs LightGBM
-│   └── 05_missed_trucks.ipynb       Which failures are missed, and the miss/false-alarm trade-off
+│   ├── 05_missed_trucks.ipynb       Which failures are missed, and the miss/false-alarm trade-off
+│   └── eda_Alina.ipynb              Early exploration: labels, merging readouts with specs and tte
 ├── scripts/
 │   ├── improve_models.py            Improvement experiments (early stopping, bagging, blending)
 │   ├── inference.py                 Train/save the final model and predict for new trucks
