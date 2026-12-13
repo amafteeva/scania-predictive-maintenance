@@ -36,7 +36,7 @@ import pandas as pd
 from sklearn.model_selection import StratifiedGroupKFold
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data"          # Component X files only; the APS dataset in data/aps is never read here
+DATA = ROOT / "data"          # Component X files only (data/aps, if present locally, is never read)
 OUT = DATA / "processed"
 
 ID_COL = "vehicle_id"

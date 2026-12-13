@@ -42,7 +42,7 @@ Full write-up and figures: [`results/RESULTS.md`](results/RESULTS.md). EDA: [`ed
 |---|---|---|
 | **SCANIA Component X** (2024), main dataset | Swedish National Data Service (SND): https://snd.se/en/catalogue/dataset/2024-34 · DOI: https://doi.org/10.5878/jvb5-d390 | yes |
 | Dataset paper: Kharazian et al., *SCANIA Component X Dataset: A Real-World Multivariate Time Series Dataset for Predictive Maintenance* | https://arxiv.org/abs/2401.15199 | reference |
-| APS Failure at Scania Trucks (2016), an older related dataset | UCI ML Repository: https://archive.ics.uci.edu/dataset/421/aps+failure+at+scania+trucks | no, kept in `data/aps/` for reference only |
+| APS Failure at Scania Trucks (2016), an older related dataset | UCI ML Repository: https://archive.ics.uci.edu/dataset/421/aps+failure+at+scania+trucks | no, reference only (not in this repo) |
 
 The challenge description and dataset documentation are in [`documentation/`](documentation/).
 
