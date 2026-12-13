@@ -16,8 +16,8 @@
 # 6. **Robustness check** without `cutoff_time` / `n_readouts` (the top-2 features by gain).
 #
 # Run from the project root after `python3 src/build_training_table.py`:
-#     python3 scripts/improve_models.py            (full, slow: several bagged runs)
-#     QUICK=1 python3 scripts/improve_models.py    (1 seed, for a fast first pass)
+#     python3 src/improve_models.py            (full, slow: several bagged runs)
+#     QUICK=1 python3 src/improve_models.py    (1 seed, for a fast first pass)
 # Outputs: data/processed/improvement_results.csv and an updated submission file.
 
 # %%

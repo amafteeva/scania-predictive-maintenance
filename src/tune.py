@@ -1,7 +1,7 @@
 """Random search of LightGBM settings for the 5-class model, scored by out-of-fold cost.
 
 Run from the project root:
-    python3 scripts/tune.py [n_trials]
+    python3 src/tune.py [n_trials]
 
 Writes data/processed/tuning_results.csv and data/processed/best_params.json, which
 notebooks/03_train_lightgbm.ipynb picks up. Validation/test costs are recorded for

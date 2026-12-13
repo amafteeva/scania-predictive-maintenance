@@ -2,9 +2,9 @@
 
 Final results of the modelling experiments for the IDA 2024 Industrial Challenge.
 Sources: [`notebooks/03_train_lightgbm.ipynb`](../notebooks/03_train_lightgbm.ipynb),
-[`scripts/improve_models.py`](../scripts/improve_models.py),
+[`src/improve_models.py`](../src/improve_models.py),
 [`notebooks/04_train_mlp.ipynb`](../notebooks/04_train_mlp.ipynb),
-[`scripts/inference.py`](../scripts/inference.py). Raw tables are in `data/processed/` (git-ignored):
+[`src/inference.py`](../src/inference.py). Raw tables are in `data/processed/` (git-ignored):
 `improvement_results.csv`, `improvement_final_vs_current.csv`, `mlp_results.csv`,
 `mlp_final_comparison.csv`, `tuning_results.csv`.
 
@@ -12,7 +12,7 @@ Sources: [`notebooks/03_train_lightgbm.ipynb`](../notebooks/03_train_lightgbm.ip
 
 - **Final model:** LightGBM, 5-class, 625 features (`multi + recent shares`), early stopping on
   held-out training trucks, isotonic calibration of P(failure), cost-minimising decision rule.
-  [`scripts/inference.py`](../scripts/inference.py) trains it and predicts for new trucks (section 4).
+  [`src/inference.py`](../src/inference.py) trains it and predicts for new trucks (section 4).
 - **Test cost: 27,153** (95% interval 23,114–31,443), which is 52% below "always predict 0" (56,100)
   and 45% below "always predict 4" (49,671).
 - It catches **112 of 142** failing trucks in test, at the price of **1,588 false alarms** among
@@ -102,7 +102,7 @@ of its accuracy without the two age features.*
 (caution factor k, where k = 1 is the rule as is). Cost is lowest at k ≈ 1–1.25, so the
 expected-cost rule needs no hand-tuning.*
 
-## 2. Improvements ([`scripts/improve_models.py`](../scripts/improve_models.py))
+## 2. Improvements ([`src/improve_models.py`](../src/improve_models.py))
 
 Each change was kept only if it beat the previous best by more than half a fold standard deviation.
 
@@ -183,10 +183,10 @@ beat LightGBM alone.*
 *The LightGBM rows come from two separate runs (the improvement script and the MLP notebook).
 Their spread, 27,153 to 29,294, gives a sense of how much test cost varies between runs.*
 
-## 4. Final model ([`scripts/inference.py`](../scripts/inference.py))
+## 4. Final model ([`src/inference.py`](../src/inference.py))
 
-`python3 scripts/inference.py fit` trains the final model and saves it to `models/`;
-`python3 scripts/inference.py predict --readouts … --specs …` predicts for new trucks from raw
+`python3 src/inference.py fit` trains the final model and saves it to `models/`;
+`python3 src/inference.py predict --readouts … --specs …` predicts for new trucks from raw
 files in the challenge format. Predicting from the raw test files reproduces the numbers below
 exactly.
 

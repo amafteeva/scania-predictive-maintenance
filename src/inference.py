@@ -9,10 +9,10 @@ Two steps, run from the project root:
 
     # 1. Train on data/processed/train_table.parquet and save the model (a few minutes).
     #    Needs `python3 src/build_training_table.py` first.
-    python3 scripts/inference.py fit [--seeds 3]
+    python3 src/inference.py fit [--seeds 3]
 
     # 2. Predict for new trucks from raw files in the challenge format.
-    python3 scripts/inference.py predict \\
+    python3 src/inference.py predict \\
         --readouts data/test_operational_readouts.csv \\
         --specs data/test_specifications.csv \\
         --out predictions.csv
@@ -118,7 +118,7 @@ def fit(seeds=1, path=DEFAULT_MODEL):
 def load_model(path=DEFAULT_MODEL):
     """Load a bundle saved by ``fit``."""
     if not Path(path).exists():
-        raise FileNotFoundError(f"{path} not found: run `python3 scripts/inference.py fit` first")
+        raise FileNotFoundError(f"{path} not found: run `python3 src/inference.py fit` first")
     return joblib.load(path)
 
 

@@ -202,7 +202,7 @@ def run(name, train, val, test, features, kind="multi", censored_weight=1.0, par
         es: Early-stopping mode, ``"inner"`` or ``"fold"`` (see the module docstring).
         n_seeds: Number of models per fold to average.
         keep_models: Keep the fitted models in ``Result.models`` (needed to predict on
-            new data, see ``scripts/inference.py``).
+            new data, see ``src/inference.py``).
 
     Returns:
         A ``Result`` with out-of-fold, validation and test probabilities.

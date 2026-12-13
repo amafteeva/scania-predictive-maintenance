@@ -3,9 +3,9 @@
 Run from the project root:
     python3 results/make_figures.py
 
-Reads the CSVs in data/processed/ written by scripts/improve_models.py and
+Reads the CSVs in data/processed/ written by src/improve_models.py and
 notebooks/04_train_mlp.ipynb. Numbers from notebooks/03_train_lightgbm.ipynb and
-scripts/inference.py (they save no CSV of them) are copied from their outputs below.
+src/inference.py (they save no CSV of them) are copied from their outputs below.
 """
 from pathlib import Path
 
@@ -49,7 +49,7 @@ def subtitle(ax, text):
 
 # ----------------------------------------------------------------------------------------
 # 1. Where the cost comes from: test cost split into missed failures and false alarms
-# Test confusion matrix of the final model ("LightGBM (calibrated)", scripts/inference.py), rows = actual 0-4.
+# Test confusion matrix of the final model ("LightGBM (calibrated)", src/inference.py), rows = actual 0-4.
 final_cm = {0: (3315, 1588), 1: (9, 17), 2: (3, 12), 3: (9, 32), 4: (9, 51)}   # (pred 0, pred 4)
 test_counts = {k: sum(v) for k, v in final_cm.items()}
 
@@ -149,7 +149,7 @@ exp = pd.DataFrame([
     ("Top 200 features", 7599, 29943, "rejected"),
     ("Top 300 features", 7533, 28800, "rejected"),
 ], columns=["model", "oof", "val", "status"])
-NOISE = 7721 - 7496          # same model re-run (scripts/improve_models.py) -> run-to-run noise
+NOISE = 7721 - 7496          # same model re-run (src/improve_models.py) -> run-to-run noise
 
 fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 5.2), sharey=True, gridspec_kw={"wspace": 0.08})
 yy = np.arange(len(exp))[::-1]

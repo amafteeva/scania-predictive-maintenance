@@ -25,7 +25,7 @@ Models are scored with the challenge's **misclassification cost**, not with accu
 | MLP trained on the cost function (best MLP) | 29,735 (26,111–33,802) | 117 / 142 | 2,013 |
 
 Test set: 5,045 trucks, 142 of them failing. The final model is the one
-[`scripts/inference.py`](scripts/inference.py) trains and serves. An earlier version, which
+[`src/inference.py`](src/inference.py) trains and serves. An earlier version, which
 early-stopped on the fold it was scored on, cost 29,671; test cost moves by about 2,000
 between comparable runs, so compare models by their intervals, not single numbers.
 
@@ -66,11 +66,14 @@ data/
 ## Repository structure
 
 ```
-├── src/                             Reusable code, imported by the notebooks and scripts
+├── src/                             Code: reusable modules and runnable scripts
 │   ├── build_training_table.py      Feature tables: one row per truck at a cut-off readout
 │   ├── cost.py                      Challenge cost matrix and expected-cost decisions
 │   ├── modeling.py                  Cross-validation, LightGBM, calibration, bootstrap
-│   └── mlp.py                       MLP preprocessing and training
+│   ├── mlp.py                       MLP preprocessing and training
+│   ├── inference.py                 Train/save the final model and predict for new trucks
+│   ├── improve_models.py            Improvement experiments (early stopping, bagging, blending)
+│   └── tune.py                      LightGBM hyperparameter search
 ├── notebooks/                       Experiments, numbered in the order they were done
 │   ├── 01_eda.ipynb                 First look at the data
 │   ├── 02_baseline_models.ipynb     First models on the raw readouts (LightGBM, CatBoost, XGBoost)
@@ -78,10 +81,6 @@ data/
 │   ├── 04_train_mlp.ipynb           Neural network vs LightGBM
 │   ├── 05_missed_trucks.ipynb       Which failures are missed, and the miss/false-alarm trade-off
 │   └── eda_Alina.ipynb              Early exploration: labels, merging readouts with specs and tte
-├── scripts/
-│   ├── improve_models.py            Improvement experiments (early stopping, bagging, blending)
-│   ├── inference.py                 Train/save the final model and predict for new trucks
-│   └── tune.py                      LightGBM hyperparameter search
 ├── eda/                             EDA script and write-up (eda.py, EDA_results.md)
 ├── results/                         RESULTS.md, figures and make_figures.py
 └── documentation/                   Challenge and dataset PDFs
@@ -102,15 +101,15 @@ pip install -r requirements.txt
 # run from the project root
 python3 eda/eda.py                                # EDA
 python3 src/build_training_table.py               # builds data/processed/*.parquet
-python3 scripts/tune.py                           # optional: hyperparameter search
+python3 src/tune.py                           # optional: hyperparameter search
 jupyter notebook notebooks/03_train_lightgbm.ipynb  # LightGBM experiments
 jupyter notebook notebooks/04_train_mlp.ipynb       # MLP experiments
-python3 scripts/improve_models.py                 # improvement experiments
+python3 src/improve_models.py                 # improvement experiments
 python3 results/make_figures.py                   # figures for the report
 
 # inference: train and save the final model, then predict for new trucks from raw CSVs
-python3 scripts/inference.py fit                  # -> models/component_x_lightgbm.joblib
-python3 scripts/inference.py predict --readouts <readouts.csv> --specs <specifications.csv> --out predictions.csv
+python3 src/inference.py fit                  # -> models/component_x_lightgbm.joblib
+python3 src/inference.py predict --readouts <readouts.csv> --specs <specifications.csv> --out predictions.csv
 ```
 
 ## Citation
