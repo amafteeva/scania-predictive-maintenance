@@ -1,0 +1,14 @@
+# Python 3.10+. Install with: pip install -r requirements.txt
+# Last full run (notebooks/04_train_mlp.ipynb) used Python 3.13.7 with the versions in brackets.
+
+numpy>=1.26          # [2.5.3]
+pandas>=2.2          # [3.0.6]
+pyarrow>=14          # [25.0.1]  parquet tables in data/processed
+scikit-learn>=1.7    # [1.9.1]   src/mlp.py needs MLPClassifier.partial_fit with sample_weight
+lightgbm>=4.0        # [4.7.0]
+matplotlib>=3.8      # [3.11.2]
+jupyter              # notebooks/
+
+# Optional: only notebooks/02_baseline_models.ipynb uses these
+# xgboost
+# catboost

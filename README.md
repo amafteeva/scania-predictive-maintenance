@@ -86,10 +86,12 @@ The notebooks find the project root themselves, so they run whether they are ope
 
 ## How to run
 
-Requirements: Python 3.10+, plus `numpy`, `pandas`, `pyarrow`, `scikit-learn`, `lightgbm`, `matplotlib` and `jupyter`.
+Requirements: Python 3.10+ and the packages in [`requirements.txt`](requirements.txt)
+(scikit-learn must be 1.7 or newer for the MLP). `xgboost` and `catboost` are optional, used
+only by `notebooks/02_baseline_models.ipynb`.
 
 ```bash
-pip install numpy pandas pyarrow scikit-learn lightgbm matplotlib jupyter
+pip install -r requirements.txt
 
 # run from the project root
 python3 eda/eda.py                                # EDA
