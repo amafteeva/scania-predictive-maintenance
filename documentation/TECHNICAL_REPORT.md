@@ -2,7 +2,7 @@
 
 **Author:** Alina Mafteeva
 **Dataset:** SCANIA Component X (IDA 2024 Industrial Challenge), [doi:10.5878/jvb5-d390](https://doi.org/10.5878/jvb5-d390)
-**Code:** [`src/`](../src/), experiments in [`notebooks/`](../notebooks/), detailed result tables in [`RESULTS.md`](RESULTS.md)
+**Code:** [`src/`](../src/), experiments in [`notebooks/`](../notebooks/), detailed result tables in [`RESULTS.md`](../results/RESULTS.md)
 
 ---
 
@@ -147,7 +147,7 @@ The model outputs class probabilities **p**. The decision rule turns them into a
 
 A sensitivity sweep over a "caution factor" *k*, which scales the failure probabilities before
 deciding, showed that cost is lowest at k ≈ 1–1.25. The expected-cost rule therefore needs no
-manual threshold tuning ([`figures/cost_tradeoff.png`](figures/cost_tradeoff.png)).
+manual threshold tuning ([`figures/cost_tradeoff.png`](../results/figures/cost_tradeoff.png)).
 
 ### 3.3 Sensor scale harmonisation
 
@@ -277,7 +277,7 @@ Two training objectives were compared:
 | Blend LightGBM + MLP | 27,530 (23,876–31,483) | 117 / 142 | 1,802 | 0.38 |
 | MLP, cost loss, calibrated | 29,735 (26,111–33,802) | 117 / 142 | 2,013 | 0.06 |
 
-![Test cost with 95% intervals](figures/4_test_cost_intervals.png)
+![Test cost with 95% intervals](../results/figures/4_test_cost_intervals.png)
 
 ### 5.2 Final model in detail
 
@@ -300,8 +300,8 @@ Test confusion matrix (the model only ever predicts 0 or 4, as expected under th
 | 3 | 9 | 32 |
 | 4 | 9 | 51 |
 
-![Cost breakdown](figures/1_cost_breakdown.png)
-![Failures caught by class](figures/2_failures_caught_by_class.png)
+![Cost breakdown](../results/figures/1_cost_breakdown.png)
+![Failures caught by class](../results/figures/2_failures_caught_by_class.png)
 
 - **Cost split:** false alarms make up about 58% of test cost, missed failures about 42%.
 - **Catch rate by class:** 85% of class 4 trucks (failure within 6 units) are caught, but only
@@ -309,7 +309,7 @@ Test confusion matrix (the model only ever predicts 0 or 4, as expected under th
 
 ### 5.3 Most important features
 
-![Feature importance](figures/5_feature_importance.png)
+![Feature importance](../results/figures/5_feature_importance.png)
 
 - The strongest features are truck age (`cutoff_time`) and history length (`n_readouts`).
 - Next come **recent usage rates** of sensor groups `158`, `459` and `397`.
